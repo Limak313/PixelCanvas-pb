@@ -124,17 +124,17 @@ jobs:
           $changelog = Get-Content CHANGELOG.md -Raw
           $section = [regex]::Match($changelog, "(?s)##\s*\[(?:未发布.*?)?$([regex]::Escape($version))\].*?(?=\n##\s*\[|\z)").Value.Trim()
           if (-not $section) { $section = "## [$version]" + [Environment]::NewLine + [Environment]::NewLine + "见 CHANGELOG.md。" }
-          $assetsNote = @"
-
----
-
-### 下载说明 / Download Guide
-- **Windows Installer** (``PixelCanvas-$version-win-x64-setup.exe`` / ``PixelCanvas-$version-win-arm64-setup.exe``)：自包含安装包（约 52 MB，无需预装 .NET 10，安装到当前用户目录）。
-- **Portable Slim** (``PixelCanvas-$version-<rid>-slim.zip``)：免安装精简包（约 1 MB，需对应架构的 .NET 10 Desktop Runtime）。
-- **Portable Self-Contained** (``PixelCanvas-Agent-$version-<rid>.zip``)：自包含免安装包（含完整运行时与 MCP 服务）。
-- **Agent Plugin** (``pixelcanvas-plugin-$version.zip``)：本地 Agent 插件包（x64）。
-- **Checksums**：每个安装包附 ``.sha256`` 侧车文件，全部资产汇总在 ``SHA256SUMS.txt``。若仓库配置了 ``PIXELCANVAS_SIGN_PFX_BASE64``，主程序、MCP 与安装包均带 Authenticode 签名；未配置时为未签名包。
-"@
+          $assetsNote = @(
+            ''
+            '---'
+            ''
+            '### 下载说明 / Download Guide'
+            "- **Windows Installer** (``PixelCanvas-$version-win-x64-setup.exe`` / ``PixelCanvas-$version-win-arm64-setup.exe``)：自包含安装包（约 52 MB，无需预装 .NET 10，安装到当前用户目录）。"
+            "- **Portable Slim** (``PixelCanvas-$version-<rid>-slim.zip``)：免安装精简包（约 1 MB，需对应架构的 .NET 10 Desktop Runtime）。"
+            "- **Portable Self-Contained** (``PixelCanvas-Agent-$version-<rid>.zip``)：自包含免安装包（含完整运行时与 MCP 服务）。"
+            "- **Agent Plugin** (``pixelcanvas-plugin-$version.zip``)：本地 Agent 插件包（x64）。"
+            '- **Checksums**：每个安装包附 `.sha256` 侧车文件，全部资产汇总在 `SHA256SUMS.txt`。若仓库配置了 `PIXELCANVAS_SIGN_PFX_BASE64`，主程序、MCP 与安装包均带 Authenticode 签名；未配置时为未签名包。'
+          ) -join [Environment]::NewLine
           Set-Content release-notes.md ($section + $assetsNote) -Encoding utf8
           $files = @(
             "PixelCanvas-$version-win-x64-setup.exe"
