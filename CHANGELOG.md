@@ -2,7 +2,7 @@
 
 本项目遵循语义化版本；版本号由根目录 `Directory.Build.props` 集中管理，桌面程序、MCP 服务与插件清单对齐同一版本。
 
-## [Unreleased]
+## [1.2.0] - 2026-12-03
 
 ### 新增
 - 桌面 UI 全面支持中/英双语（`UiLanguage` / `UiText` / `ui-settings.json`）：默认跟随系统语言，可通过状态栏右下角语言菜单（`中文 ▾` / `EN ▾`）免重启实时热切换并持久化，亦支持 `PIXELCANVAS_LANG` 环境变量覆盖。
