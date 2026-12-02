@@ -1,0 +1,190 @@
+name: CI
+
+# Continuous Integration gate:
+# - Windows: full build (-warnaserror), formatting check, headless Core + Windows tests, coverage floor,
+#   arm64 cross-bundle check, and Agent plugin staging check.
+# - Windows ui-probe (non-blocking): 20x InteractiveUI stability probe.
+# - Linux: cross-platform Core + MCP build, Core tests, and Python MCP stdio smoke test.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-test:
+    name: Release Build & Headless Tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+          cache: true
+          cache-dependency-path: '**/*.csproj'
+
+      - name: Restore
+        run: dotnet restore PixelCanvas.slnx --nologo
+
+      - name: Verify formatting
+        run: dotnet format whitespace PixelCanvas.slnx --verify-no-changes --no-restore
+
+      - name: Release build (warnings as errors)
+        run: dotnet build PixelCanvas.slnx -c Release --no-restore --nologo -warnaserror
+
+      - name: Run headless tests (Core + Windows, coverage on)
+        run: >-
+          dotnet test PixelCanvas.slnx
+          -c Release --no-build --nologo
+          --filter "Category!=InteractiveUI"
+          --collect:"XPlat Code Coverage"
+          --results-directory coverage
+          --logger "trx;LogFileName=pixelcanvas-tests.trx"
+
+      - name: Verify Agent plugin packaging
+        shell: pwsh
+        run: .\scripts\package-mcp.ps1 -PluginOnly
+
+      - name: Cross-build Windows arm64 self-contained bundle
+        shell: pwsh
+        run: .\scripts\package-mcp.ps1 -Mode Bundle -Rid win-arm64 -NoPlugin
+
+      - name: Build coverage report
+        if: always()
+        run: |
+          dotnet tool install --global dotnet-reportgenerator-globaltool
+          reportgenerator "-reports:coverage/**/coverage.cobertura.xml" "-targetdir:coverage/report" -reporttypes:"Html;Cobertura"
+
+      - name: Enforce coverage floor (55% lines / 38% branches)
+        if: always()
+        shell: pwsh
+        run: |
+          $merged = Join-Path coverage 'report/Cobertura.xml'
+          $xmlFile = if (Test-Path $merged) { Get-Item $merged } else { Get-ChildItem coverage -Recurse -Filter coverage.cobertura.xml | Select-Object -First 1 }
+          if (-not $xmlFile) { throw 'No coverage report generated; cannot enforce coverage floor.' }
+          [xml]$cov = Get-Content -LiteralPath $xmlFile.FullName
+          $line = [double]$cov.coverage.'line-rate'
+          $branch = [double]$cov.coverage.'branch-rate'
+          Write-Host ("Coverage: lines {0:N1}%, branches {1:N1}%" -f ($line * 100), ($branch * 100))
+          if ($line -lt 0.55) { throw "Line coverage below 55% floor: $([math]::Round($line * 100, 1))%" }
+          if ($branch -lt 0.38) { throw "Branch coverage below 38% floor: $([math]::Round($branch * 100, 1))%" }
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: coverage/report/
+          retention-days: 14
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: coverage/**/*.trx
+          retention-days: 14
+
+      - name: Upload Release build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-build
+          path: |
+            PixelCanvas/bin/Release/net10.0-windows/
+            PixelCanvas.Mcp/bin/Release/net10.0/
+          retention-days: 14
+
+  ui-probe:
+    name: Interactive UI Probe (non-blocking)
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+          cache: true
+          cache-dependency-path: '**/*.csproj'
+
+      - name: Restore
+        run: dotnet restore PixelCanvas.Tests/PixelCanvas.Tests.csproj --nologo
+
+      - name: Build test host
+        run: dotnet build PixelCanvas.Tests/PixelCanvas.Tests.csproj -c Release --no-restore --nologo -warnaserror
+
+      - name: Run InteractiveUI 20 times
+        shell: pwsh
+        run: |
+          $passed = 0
+          $failed = 0
+          New-Item -ItemType Directory -Force ui-probe | Out-Null
+          for ($i = 1; $i -le 20; $i++) {
+            Write-Host "::group::InteractiveUI run $i/20"
+            dotnet test PixelCanvas.Tests/PixelCanvas.Tests.csproj -c Release --no-build --nologo `
+              --filter "Category=InteractiveUI" `
+              --logger "trx;LogFileName=interactive-ui-$i.trx" `
+              --results-directory ui-probe
+            if ($LASTEXITCODE -eq 0) { $passed++ } else { $failed++ }
+            Write-Host "::endgroup::"
+          }
+          Write-Host ("InteractiveUI probe: {0}/20 passed, {1} failed" -f $passed, $failed)
+          if ($failed -ne 0) { exit 1 }
+
+      - name: Upload InteractiveUI results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: interactive-ui-probe
+          path: ui-probe/
+          retention-days: 14
+
+  core-linux:
+    name: Linux Core Build & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+          cache: true
+          cache-dependency-path: '**/*.csproj'
+
+      - name: Build Core, MCP and core tests
+        run: >-
+          dotnet build PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj
+          -c Release --nologo -warnaserror
+
+      - name: Run core tests (no UI)
+        run: >-
+          dotnet test PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj
+          -c Release --no-build --nologo
+
+      - name: MCP stdio smoke (file tools + PNG export)
+        run: >-
+          python3 .github/mcp-smoke.py
+          PixelCanvas.Mcp/bin/Release/net10.0/PixelCanvas.Mcp.dll

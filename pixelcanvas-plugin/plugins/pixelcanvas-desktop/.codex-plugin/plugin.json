@@ -1,0 +1,18 @@
+{
+  "name": "pixelcanvas-desktop",
+  "version": "1.1.0",
+  "description": "通过本地 MCP 控制 PixelCanvas 画布。",
+  "requires_local_executor": true,
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "PixelCanvas Desktop",
+    "shortDescription": "控制本机 PixelCanvas 画布",
+    "developerName": "PixelCanvas",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ]
+  }
+}

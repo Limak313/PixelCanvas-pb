@@ -1,0 +1,45 @@
+name: Bug Report
+description: 报告程序崩溃、绘制/导出异常、MCP 协议或安装器问题
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述 / Summary
+      description: 简述遇到了什么问题，以及预期行为是什么。
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PixelCanvas 版本 / Version
+      placeholder: 例如 1.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 运行环境 / Environment
+      options:
+        - Windows 11 (x64)
+        - Windows 11 (ARM64)
+        - Windows 10 (x64)
+        - Linux (Headless MCP / Core)
+        - macOS (Headless MCP / Core)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 启动 PixelCanvas ...
+        2. 执行操作 ...
+        3. 观察到错误 ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 崩溃报告或错误日志 / Crash Report or Logs
+      description: 可粘贴 `%LOCALAPPDATA%\PixelCanvas\CrashReports` 下的 `.txt` 报告内容（请先确认无敏感路径）。

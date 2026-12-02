@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/Limak313/PixelCanvas-pb/security/advisories/new
+    about: 如发现安全漏洞（命名管道、更新校验、签名或文件解析），请通过私密安全通告上报，勿公开开 Issue。

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="PixelCanvas.Core/PixelCanvas.Core.csproj" />
+  <Project Path="PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj" />
+  <Project Path="PixelCanvas.Mcp/PixelCanvas.Mcp.csproj" />
+  <Project Path="PixelCanvas.Tests/PixelCanvas.Tests.csproj" />
+  <Project Path="PixelCanvas/PixelCanvas.csproj" />
+</Solution>

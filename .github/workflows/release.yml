@@ -1,0 +1,157 @@
+name: Release
+
+# Release pipeline triggered by v* tags or manual workflow_dispatch:
+# 1. Verify tag matches Directory.Build.props version (for tag triggers).
+# 2. Enforce formatting, Release build (-warnaserror), and full headless test gate.
+# 3. Package x64 & arm64 portable zips, Agent plugin zip, and Inno Setup installers.
+# 4. Run installer verification gate (silent install/uninstall on x64, metadata/hash check on arm64).
+# 5. Generate SHA256SUMS.txt and publish GitHub Release assets.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  publish:
+    name: Build, Verify & Release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify tag matches Directory.Build.props version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = [string]([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          $expectedTag = "v$version"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Tag '$($env:GITHUB_REF_NAME)' does not match Directory.Build.props version '$expectedTag'."
+          }
+          Write-Host "Tag matches version: $expectedTag"
+
+      - name: Release build & headless tests (gate)
+        run: |
+          dotnet format whitespace PixelCanvas.slnx --verify-no-changes
+          dotnet build PixelCanvas.slnx -c Release --nologo -warnaserror
+          dotnet test PixelCanvas.slnx -c Release --no-build --nologo --filter "Category!=InteractiveUI"
+
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          $found = @((Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+                     (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+                     (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')) |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $found -and -not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Package deployment zips & Agent plugin (x64 + arm64)
+        shell: pwsh
+        run: |
+          .\scripts\package-mcp.ps1 -Mode All -Rid win-x64
+          .\scripts\package-mcp.ps1 -Mode All -Rid win-arm64 -NoPlugin
+
+      - name: Package installers (x64 + arm64)
+        shell: pwsh
+        env:
+          PIXELCANVAS_SIGN_PFX_BASE64: ${{ secrets.PIXELCANVAS_SIGN_PFX_BASE64 }}
+          PIXELCANVAS_SIGN_PFX_PASSWORD: ${{ secrets.PIXELCANVAS_SIGN_PFX_PASSWORD }}
+        run: |
+          $version = [string]([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          $signArgs = @{}
+          if (-not [string]::IsNullOrWhiteSpace($env:PIXELCANVAS_SIGN_PFX_BASE64)) {
+            Write-Host 'Detected signing certificate secret; requiring valid Authenticode signatures.'
+            $signArgs['RequireSignature'] = $true
+          } else {
+            Write-Host 'PIXELCANVAS_SIGN_PFX_BASE64 not configured; building unsigned installers.'
+          }
+          .\installer\build-installer.ps1 -PackageRoot "PixelCanvas-Agent-$version-win-x64" -Rid win-x64 @signArgs
+          .\installer\build-installer.ps1 -PackageRoot "PixelCanvas-Agent-$version-win-arm64" -Rid win-arm64 @signArgs
+
+      - name: Verify installers (lifecycle + metadata + checksum)
+        shell: pwsh
+        env:
+          PIXELCANVAS_SIGN_PFX_BASE64: ${{ secrets.PIXELCANVAS_SIGN_PFX_BASE64 }}
+        run: |
+          $signArgs = @{}
+          if (-not [string]::IsNullOrWhiteSpace($env:PIXELCANVAS_SIGN_PFX_BASE64)) {
+            $signArgs['RequireSignature'] = $true
+          }
+          .\installer\verify-installer.ps1 -Rid win-x64 @signArgs
+          .\installer\verify-installer.ps1 -Rid win-arm64 -SkipInstall @signArgs
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $version = [string]([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          $assets = @(
+            "PixelCanvas-$version-win-x64-setup.exe"
+            "PixelCanvas-$version-win-arm64-setup.exe"
+            "PixelCanvas-$version-win-x64-slim.zip"
+            "PixelCanvas-$version-win-arm64-slim.zip"
+            "PixelCanvas-Agent-$version-win-x64.zip"
+            "PixelCanvas-Agent-$version-win-arm64.zip"
+            "pixelcanvas-plugin-$version.zip"
+          )
+          $lines = foreach ($file in $assets) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          Set-Content -LiteralPath 'SHA256SUMS.txt' -Value $lines -Encoding ascii
+
+      - name: Create release and upload assets
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = [string]([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          $tag = $env:GITHUB_REF_NAME
+          $changelog = Get-Content CHANGELOG.md -Raw
+          $section = [regex]::Match($changelog, "(?s)##\s*\[(?:未发布.*?)?$([regex]::Escape($version))\].*?(?=\n##\s*\[|\z)").Value.Trim()
+          if (-not $section) { $section = "## [$version]" + [Environment]::NewLine + [Environment]::NewLine + "见 CHANGELOG.md。" }
+          $assetsNote = @"
+
+---
+
+### 下载说明 / Download Guide
+- **Windows Installer** (``PixelCanvas-$version-win-x64-setup.exe`` / ``PixelCanvas-$version-win-arm64-setup.exe``)：自包含安装包（约 52 MB，无需预装 .NET 10，安装到当前用户目录）。
+- **Portable Slim** (``PixelCanvas-$version-<rid>-slim.zip``)：免安装精简包（约 1 MB，需对应架构的 .NET 10 Desktop Runtime）。
+- **Portable Self-Contained** (``PixelCanvas-Agent-$version-<rid>.zip``)：自包含免安装包（含完整运行时与 MCP 服务）。
+- **Agent Plugin** (``pixelcanvas-plugin-$version.zip``)：本地 Agent 插件包（x64）。
+- **Checksums**：每个安装包附 ``.sha256`` 侧车文件，全部资产汇总在 ``SHA256SUMS.txt``。若仓库配置了 ``PIXELCANVAS_SIGN_PFX_BASE64``，主程序、MCP 与安装包均带 Authenticode 签名；未配置时为未签名包。
+"@
+          Set-Content release-notes.md ($section + $assetsNote) -Encoding utf8
+          $files = @(
+            "PixelCanvas-$version-win-x64-setup.exe"
+            "PixelCanvas-$version-win-x64-setup.exe.sha256"
+            "PixelCanvas-$version-win-arm64-setup.exe"
+            "PixelCanvas-$version-win-arm64-setup.exe.sha256"
+            "PixelCanvas-$version-win-x64-slim.zip"
+            "PixelCanvas-$version-win-arm64-slim.zip"
+            "PixelCanvas-Agent-$version-win-x64.zip"
+            "PixelCanvas-Agent-$version-win-arm64.zip"
+            "pixelcanvas-plugin-$version.zip"
+            "SHA256SUMS.txt"
+          )
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag --title "PixelCanvas $version" --notes-file release-notes.md
+            gh release upload $tag $files --clobber
+          } else {
+            gh release create $tag --title "PixelCanvas $version" --notes-file release-notes.md $files
+          }

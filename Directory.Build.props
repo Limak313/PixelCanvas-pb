@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- 解决方案统一版本号：桌面程序、MCP 服务与插件清单（plugin.json）对齐此版本。 -->
+  <PropertyGroup>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
+  </PropertyGroup>
+
+</Project>
