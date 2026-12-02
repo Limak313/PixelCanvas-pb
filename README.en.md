@@ -9,7 +9,7 @@
 
 A native Windows desktop pixel-art editor built with C# WinForms on **.NET 10**, paired with a cross-platform `net10.0` core library and local **Model Context Protocol (MCP)** stdio server for AI-assisted pixel art and frame animation workflows.
 
-> **Language note**: The Windows desktop UI is currently Simplified Chinese; the Inno Setup installer supports both Simplified Chinese and English, and the cross-platform Core/MCP packages can be built and run on Windows, Linux, and macOS.
+> **Bilingual UI**: Both the Windows desktop UI and the Inno Setup installer support **English** and **Simplified Chinese** (defaulting to the OS UI language). Click `EN ▾` / `中文 ▾` in the bottom-right status bar to hot-switch languages without restarting, or set `PIXELCANVAS_LANG` (`auto`, `en`, `zh-CN`). The cross-platform Core/MCP packages can also be built and run on Linux and macOS.
 
 ## Key Features
 
@@ -22,7 +22,7 @@ A native Windows desktop pixel-art editor built with C# WinForms on **.NET 10**,
 
 ## Screenshots
 
-![Main Window](docs/images/main-window.png)
+![Main Window (English UI)](docs/images/main-window-en.png)
 
 ![Grid Detail](docs/images/grid-detail.png)
 

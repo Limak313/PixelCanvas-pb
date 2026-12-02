@@ -106,10 +106,10 @@ public class LayerUndoTests
             Call(form, "add_layer", new { });
             Paint(form, 1, 1, "#00FF00");
             string[] before = LayerNames(form);
-            Assert.Equal(new[] { "图层 1", "图层 2" }, before);
+            Assert.Equal(new[] { UiText.DefaultLayerName(1), UiText.DefaultLayerName(2) }, before);
 
             Call(form, "move_layer", new { layer = 1, target_index = 0 });
-            Assert.Equal(new[] { "图层 2", "图层 1" }, LayerNames(form));
+            Assert.Equal(new[] { UiText.DefaultLayerName(2), UiText.DefaultLayerName(1) }, LayerNames(form));
 
             Undo(form);
             Assert.Equal(before, LayerNames(form));

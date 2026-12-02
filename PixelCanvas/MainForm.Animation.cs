@@ -61,30 +61,51 @@ public sealed partial class MainForm
 
     private Control BuildAnimationBar()
     {
-        var root = new Panel { Dock = DockStyle.Bottom, Height = 135, BackColor = Color.FromArgb(30, 34, 43), AccessibleName = "动画时间轴" };
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, BackColor = Color.FromArgb(38, 43, 53), Padding = new Padding(8, 6, 4, 4), WrapContents = false, AutoScroll = true };
-        var label = new Label { Text = "动画帧", ForeColor = Color.FromArgb(205, 218, 234), Width = 55, Height = 30, TextAlign = ContentAlignment.MiddleLeft };
-        bar.Controls.Add(label);
-        Button Add(string text, string tip, Action action, int width = 66)
+        var root = new Panel { Dock = DockStyle.Bottom, Height = 144, BackColor = PixelTheme.ChromeBg };
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, BackColor = PixelTheme.SidebarBg, Padding = new Padding(10, 6, 6, 4), WrapContents = false, AutoScroll = true };
+        bar.Paint += (_, e) =>
         {
-            var button = new Button { Text = text, Width = width, Height = 30, Margin = new Padding(0, 0, 5, 0) };
-            StyleButton(button); _toolTip.SetToolTip(button, tip); button.Click += (_, _) => action(); bar.Controls.Add(button); return button;
+            using var top = new Pen(PixelTheme.ChromeDivider);
+            e.Graphics.DrawLine(top, 0, 0, bar.Width, 0);
+            using var bottom = new Pen(PixelTheme.CardBorderDark);
+            e.Graphics.DrawLine(bottom, 0, bar.Height - 1, bar.Width, bar.Height - 1);
+        };
+        PixelTheme.ApplyDarkScrollbars(bar);
+        var label = new Label { ForeColor = PixelTheme.AccentBright, AutoSize = true, MinimumSize = new Size(0, 30), Margin = new Padding(0, 0, 8, 0), TextAlign = ContentAlignment.MiddleLeft };
+        bar.Controls.Add(label);
+        PixelButton Add(Func<string> text, Func<string> tip, Action action, int width = 66, PixelButtonTone tone = PixelButtonTone.Default)
+        {
+            var button = new PixelButton { Width = width, Height = 30, Margin = new Padding(0, 0, 5, 0), Tone = tone };
+            button.Click += (_, _) => action();
+            bar.Controls.Add(button);
+            RegisterLocalizer(() =>
+            {
+                button.Text = text();
+                _toolTip.SetToolTip(button, tip());
+            });
+            return button;
         }
-        Add("新增", "在当前帧之后创建空白帧", () => AddAnimationFrame(false));
-        Add("复制", "复制当前帧及图层", () => AddAnimationFrame(true));
-        Add("删除", "删除当前帧（至少保留一帧）", DeleteAnimationFrame);
-        Add("导入图", "将与画布同尺寸的图片导入为新帧", ImportAnimationFrame, 76);
-        Add("精灵表", "将所有帧按网格导出为 PNG", ExportSpriteSheet, 76);
-        Add("序列帧", "将全部帧逐张导出为 PNG 序列到新目录", ExportFrameSequence, 76);
-        Add("←", "将当前帧左移（可撤销）", () => MoveAnimationFrame(_activeFrame, _activeFrame - 1), 38);
-        Add("→", "将当前帧右移（可撤销）", () => MoveAnimationFrame(_activeFrame, _activeFrame + 1), 38);
-        _playButton = Add("播放", "循环播放或停止动画", ToggleAnimation);
-        _onionCheck = new CheckBox { Text = "洋葱皮", Width = 76, Height = 30, ForeColor = Color.FromArgb(205, 218, 234), AccessibleName = "显示洋葱皮" };
-        _toolTip.SetToolTip(_onionCheck, "显示前一帧（红）和后一帧（蓝）；播放和导出时不显示");
+        Add(() => UiText.FrameAdd, () => UiText.FrameAddTip, () => AddAnimationFrame(false));
+        Add(() => UiText.FrameDuplicate, () => UiText.FrameDuplicateTip, () => AddAnimationFrame(true));
+        Add(() => UiText.FrameDelete, () => UiText.FrameDeleteTip, DeleteAnimationFrame, 76);
+        Add(() => UiText.FrameImport, () => UiText.FrameImportTip, ImportAnimationFrame, 78);
+        Add(() => UiText.FrameSpriteSheet, () => UiText.FrameSpriteSheetTip, ExportSpriteSheet, 76);
+        Add(() => UiText.FrameSequence, () => UiText.FrameSequenceTip, ExportFrameSequence, 98);
+        Add(() => "←", () => UiText.FrameMoveLeftTip, () => MoveAnimationFrame(_activeFrame, _activeFrame - 1), 36);
+        Add(() => "→", () => UiText.FrameMoveRightTip, () => MoveAnimationFrame(_activeFrame, _activeFrame + 1), 36);
+        _playButton = Add(() => _playing ? UiText.FrameStop : UiText.FramePlay, () => UiText.FramePlayTip, ToggleAnimation, 72, PixelButtonTone.Success);
+        _onionCheck = new PixelCheckBox { AutoSize = true, MinimumSize = new Size(0, 30), Margin = new Padding(8, 0, 10, 0), ForeColor = PixelTheme.TextPrimary };
         _onionCheck.CheckedChanged += (_, _) => UpdateOnionSkin();
         bar.Controls.Add(_onionCheck);
-        bar.Controls.Add(new Label { Text = "帧/秒", Width = 48, Height = 30, ForeColor = Color.FromArgb(205, 218, 234), TextAlign = ContentAlignment.MiddleLeft });
-        _fpsControl = new NumericUpDown { Minimum = 1, Maximum = ProjectFile.MaxFps, Value = 8, Width = 55, Margin = new Padding(0, 3, 0, 0), AccessibleName = "每秒帧数" };
+        var fpsLabel = new Label { AutoSize = true, MinimumSize = new Size(0, 30), Margin = new Padding(0, 0, 6, 0), ForeColor = PixelTheme.TextSecondary, TextAlign = ContentAlignment.MiddleLeft };
+        bar.Controls.Add(fpsLabel);
+        _fpsControl = new NumericUpDown
+        {
+            Minimum = 1, Maximum = ProjectFile.MaxFps, Value = 8, Width = 58,
+            Margin = new Padding(0, 3, 0, 0),
+            BackColor = PixelTheme.InputBg, ForeColor = PixelTheme.TextPrimary, BorderStyle = BorderStyle.FixedSingle,
+        };
+        PixelTheme.ApplyDarkScrollbars(_fpsControl);
         _fpsControl.ValueChanged += (_, _) =>
         {
             if (_updatingFrames) return;
@@ -96,12 +117,26 @@ public sealed partial class MainForm
         bar.Controls.Add(_fpsControl);
         _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps);
         _animationTimer.Tick += (_, _) => AdvancePlayback(_playClock.ElapsedMilliseconds);
-        var strip = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(5, 0, 5, 0), AccessibleName = "帧缩略图滚动区域" };
-        _timeline = new FrameTimeline { Location = new Point(5, 0) };
+        var strip = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(6, 0, 6, 0), BackColor = PixelTheme.ChromeBg };
+        PixelTheme.ApplyDarkScrollbars(strip);
+        _timeline = new FrameTimeline { Location = new Point(6, 0) };
         _timeline.FrameSelected += index => { if (!_playing) SwitchFrame(index); };
         _timeline.FrameMoved += MoveAnimationFrame;
         strip.Controls.Add(_timeline);
         root.Controls.Add(strip); root.Controls.Add(bar);
+
+        RegisterLocalizer(() =>
+        {
+            root.AccessibleName = UiText.AnimationTimelineAccessible;
+            label.Text = UiText.AnimationFramesLabel;
+            _onionCheck.Text = UiText.OnionSkin;
+            _onionCheck.AccessibleName = UiText.OnionSkinAccessible;
+            _toolTip.SetToolTip(_onionCheck, UiText.OnionSkinTip);
+            fpsLabel.Text = UiText.FpsLabel;
+            _fpsControl.AccessibleName = UiText.FpsAccessible;
+            strip.AccessibleName = UiText.FrameStripAccessible;
+        });
+
         RefreshAnimationControls();
         return root;
     }
@@ -152,7 +187,7 @@ public sealed partial class MainForm
         if (_playing || _canvas.InteractionInProgress) return;
         SyncCurrentFrame();
         int count = copy ? _layers.Count : 1;
-        if (!CanAddFrame(count)) { MessageBox.Show(this, "已达到动画帧或总像素上限。", "动画帧"); return; }
+        if (!CanAddFrame(count)) { MessageBox.Show(this, UiText.AnimationLimitReached, UiText.AnimationFramesLabel); return; }
         var layers = new List<Layer>();
         if (copy)
         {
@@ -162,7 +197,7 @@ public sealed partial class MainForm
                 var layer = new Layer(source.Name, grid, source.Visible); layer.SetHistoryBudget(_historyBudget); layers.Add(layer);
             }
         }
-        else { var layer = new Layer("图层 1", new PixelGrid(_grid.Width, _grid.Height)); layer.SetHistoryBudget(_historyBudget); layers.Add(layer); }
+        else { var layer = new Layer(UiText.DefaultLayerName(1), new PixelGrid(_grid.Width, _grid.Height)); layer.SetHistoryBudget(_historyBudget); layers.Add(layer); }
         RecordStructure();
         int next = _activeFrame + 1;
         _frames.Insert(next, new AnimationFrame(layers, copy ? _activeLayer : 0));
@@ -172,8 +207,8 @@ public sealed partial class MainForm
     private void DeleteAnimationFrame()
     {
         if (_playing || _canvas.InteractionInProgress) return;
-        if (_frames.Count == 1) { MessageBox.Show(this, "至少保留一帧。", "动画帧"); return; }
-        if (MessageBox.Show(this, "删除当前帧及其图层？（可用 Ctrl+Z 撤销）", "删除帧", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+        if (_frames.Count == 1) { MessageBox.Show(this, UiText.AnimationMinOneFrame, UiText.AnimationFramesLabel); return; }
+        if (MessageBox.Show(this, UiText.DeleteFrameConfirm, UiText.DeleteFrameTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
         DeleteCurrentAnimationFrame();
     }
 
@@ -192,28 +227,38 @@ public sealed partial class MainForm
     private void ImportAnimationFrame()
     {
         if (_playing || _canvas.InteractionInProgress) return;
-        if (!CanAddFrame(1)) { MessageBox.Show(this, "已达到动画帧或总像素上限。", "动画帧"); return; }
-        using var dialog = new OpenFileDialog { Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp", Title = "导入图片作为新帧" };
+        if (!CanAddFrame(1)) { MessageBox.Show(this, UiText.AnimationLimitReached, UiText.AnimationFramesLabel); return; }
+        using var dialog = new OpenFileDialog { Filter = UiText.ImportFrameFilter, Title = UiText.ImportFrameDialogTitle };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
             ImportAnimationFrameFromPath(dialog.FileName);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
-        { MessageBox.Show(this, "无法导入图片：" + ex.Message, "导入帧", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        { MessageBox.Show(this, UiText.ImportFrameFailed(ex.Message), UiText.ImportFrameTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
     }
 
     private void ExportSpriteSheet()
     {
         if (_playing || _canvas.InteractionInProgress) return;
-        using var options = new Form { Text = "导出精灵表", ClientSize = new Size(300, 115), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
-        var label = new Label { Text = "每行帧数：", AutoSize = true, Location = new Point(14, 20) };
-        var columns = new NumericUpDown { Minimum = 1, Maximum = 64, Value = (int)Math.Ceiling(Math.Sqrt(_frames.Count)), Location = new Point(130, 16), Width = 125, AccessibleName = "精灵表每行帧数" };
-        var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Location = new Point(84, 66), Width = 80 };
-        var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Location = new Point(178, 66), Width = 80 };
+        using var options = new Form
+        {
+            Text = UiText.ExportSpriteSheetTitle,
+            ClientSize = new Size(300, 115),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            Font = UiText.CreateUiFont(9F),
+        };
+        var label = new Label { Text = UiText.SpriteSheetColumnsLabel, AutoSize = true, Location = new Point(14, 20) };
+        var columns = new NumericUpDown { Minimum = 1, Maximum = 64, Value = (int)Math.Ceiling(Math.Sqrt(_frames.Count)), Location = new Point(130, 16), Width = 125, AccessibleName = UiText.SpriteSheetColumnsAccessible };
+        var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(84, 66), Width = 80, Height = 30, Tone = PixelButtonTone.Primary };
+        var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(178, 66), Width = 80, Height = 30 };
         options.Controls.AddRange(new Control[] { label, columns, ok, cancel }); options.AcceptButton = ok; options.CancelButton = cancel;
+        PixelTheme.ApplyThemeTree(options);
         if (options.ShowDialog(this) != DialogResult.OK) return;
-        using var dialog = new SaveFileDialog { Filter = "PNG 精灵表 (*.png)|*.png", InitialDirectory = OutputPaths.DirectoryPath(".png", animation: true), FileName = "sprite-sheet.png" };
+        using var dialog = new SaveFileDialog { Filter = UiText.SpriteSheetFilter, InitialDirectory = OutputPaths.DirectoryPath(".png", animation: true), FileName = "sprite-sheet.png" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
@@ -222,7 +267,7 @@ public sealed partial class MainForm
             SpriteSheetExport.Save(dialog.FileName, _frames, (int)columns.Value, scale, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OverflowException or System.Runtime.InteropServices.ExternalException)
-        { MessageBox.Show(this, "精灵表导出失败：" + ex.Message, "导出精灵表", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        { MessageBox.Show(this, UiText.SpriteSheetExportFailed(ex.Message), UiText.ExportSpriteSheetTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
     }
 
     /// <summary>逐帧导出 PNG 序列：自动在动画目录下新建唯一子目录，不覆盖既有文件。</summary>
@@ -236,14 +281,14 @@ public sealed partial class MainForm
             string baseName = Path.GetFileNameWithoutExtension(_projectPath) ?? "pixel-art";
             if (string.IsNullOrWhiteSpace(baseName)) baseName = "pixel-art";
             string root = OutputPaths.DirectoryPath(".png", animation: true);
-            string directory = Path.Combine(root, $"{Sanitize(baseName)}-序列帧-{DateTime.Now:HHmmss}");
+            string directory = Path.Combine(root, $"{Sanitize(baseName)}-{UiText.SequenceFolderSuffix}-{DateTime.Now:HHmmss}");
             int suffix = 2;
-            while (Directory.Exists(directory)) directory = Path.Combine(root, $"{Sanitize(baseName)}-序列帧-{DateTime.Now:HHmmss}-{suffix++}");
+            while (Directory.Exists(directory)) directory = Path.Combine(root, $"{Sanitize(baseName)}-{UiText.SequenceFolderSuffix}-{DateTime.Now:HHmmss}-{suffix++}");
             var result = FrameSequenceExport.Save(directory, "frame", _frames, scale);
-            MessageBox.Show(this, $"{result.FrameCount} 帧（{result.Width}×{result.Height}，{scale}×）已导出：\n{directory}", "导出序列帧", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, UiText.SequenceExportDone(result.FrameCount, result.Width, result.Height, scale, directory), UiText.ExportSequenceTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OverflowException or System.Runtime.InteropServices.ExternalException)
-        { MessageBox.Show(this, "序列帧导出失败：" + ex.Message, "导出序列帧", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        { MessageBox.Show(this, UiText.SequenceExportFailed(ex.Message), UiText.ExportSequenceTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
 
         static string Sanitize(string name)
         {
@@ -254,10 +299,10 @@ public sealed partial class MainForm
 
     private void ImportAnimationFrameFromPath(string path)
     {
-        if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("图片路径必须是绝对路径。");
+        if (!Path.IsPathFullyQualified(path)) throw new ArgumentException(UiText.ImportFramePathMustBeAbsolute);
         string ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext is not (".png" or ".jpg" or ".jpeg" or ".bmp")) throw new ArgumentException("仅支持 PNG、JPEG 或 BMP 图片。");
-        if (!CanAddFrame(1)) throw new InvalidOperationException("已达到动画帧或总像素上限。");
+        if (ext is not (".png" or ".jpg" or ".jpeg" or ".bmp")) throw new ArgumentException(UiText.ImportFrameUnsupportedExt);
+        if (!CanAddFrame(1)) throw new InvalidOperationException(UiText.AnimationLimitReached);
         using var source = Image.FromFile(path);
         var frame = ImageImport.FrameFromImage(source, _grid.Width, _grid.Height);
         SyncCurrentFrame();
@@ -282,8 +327,10 @@ public sealed partial class MainForm
     {
         if (_canvas.InteractionInProgress) return;
         _playing = !_playing;
-        _playButton.Text = _playing ? "停止" : "播放";
+        _playButton.Text = _playing ? UiText.FrameStop : UiText.FramePlay;
+        if (_playButton is PixelButton pb) pb.Tone = _playing ? PixelButtonTone.Danger : PixelButtonTone.Success;
         _leftSidebar.Enabled = _rightSidebar.Enabled = _commandBar.Enabled = !_playing;
+        if (_bottomHandle is not null) _bottomHandle.Enabled = !_playing;
         if (_timeline is not null) _timeline.Enabled = !_playing;
         UpdateOnionSkin();
         _canvas.Editable = !_playing && _layers[_activeLayer].Visible;

@@ -56,7 +56,7 @@ internal static class CrashHandler
                 string message = BuildMessage(exception, paths, failure);
                 try
                 {
-                    var result = MessageBox.Show(message, "PixelCanvas 遇到错误", MessageBoxButtons.YesNo, MessageBoxIcon.Error);
+                    var result = MessageBox.Show(message, UiText.CrashDialogTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Error);
                     if (result == DialogResult.Yes) OpenCrashReportFolder();
                 }
                 catch { /* 崩溃处理里不再制造新的崩溃 */ }
@@ -72,13 +72,8 @@ internal static class CrashHandler
         }
     }
 
-    private static string BuildMessage(Exception exception, CrashReportPaths? paths, string failure)
-    {
-        string head = $"PixelCanvas 遇到错误：{exception.GetType().Name}\n{exception.Message}";
-        if (paths is not null)
-            return head + $"\n\n崩溃报告已保存：\n{paths.TextPath}\n\n是否打开报告所在目录？";
-        return head + $"\n\n无法写入崩溃报告：{failure}\n\n是否打开崩溃报告目录？";
-    }
+    private static string BuildMessage(Exception exception, CrashReportPaths? paths, string failure) =>
+        UiText.CrashDialogBody(exception.GetType().Name, exception.Message, paths?.TextPath, failure);
 
     private static void TryUpload(CrashReport report)
     {
@@ -107,7 +102,7 @@ internal static class CrashHandler
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            MessageBox.Show("无法打开崩溃报告目录：" + ex.Message, "PixelCanvas",
+            MessageBox.Show(UiText.CrashOpenFolderFailed(ex.Message), "PixelCanvas",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }

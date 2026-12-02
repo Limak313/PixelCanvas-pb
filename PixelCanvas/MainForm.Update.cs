@@ -14,8 +14,6 @@ public sealed partial class MainForm
     private bool _closingForUpdate;
     private LinkLabel _updateLink = null!;
 
-    private const string StatusHintDefault = "滚轮缩放  /  中键平移";
-
     private async Task CheckForUpdatesOnStartupAsync()
     {
         if (string.Equals(Environment.GetEnvironmentVariable("PIXELCANVAS_DISABLE_UPDATE_CHECK"), "1", StringComparison.Ordinal))
@@ -33,11 +31,11 @@ public sealed partial class MainForm
     {
         if (_updateCheckRunning)
         {
-            if (manual) MessageBox.Show(this, "正在检查更新，请稍候。", "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (manual) MessageBox.Show(this, UiText.UpdateAlreadyChecking, UiText.UpdateTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         _updateCheckRunning = true;
-        SetUpdateLink("检查中…");
+        SetUpdateLink(UiText.CheckingUpdates);
         try
         {
             UpdateInfo? info = await _updateService.CheckAsync();
@@ -56,16 +54,16 @@ public sealed partial class MainForm
         }
         catch (UpdateException ex)
         {
-            if (!IsDisposed && !Disposing && manual) MessageBox.Show(this, ex.Message, "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!IsDisposed && !Disposing && manual) MessageBox.Show(this, ex.Message, UiText.UpdateTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or JsonException)
         {
-            if (!IsDisposed && !Disposing && manual) MessageBox.Show(this, "检查更新失败：" + ex.Message, "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!IsDisposed && !Disposing && manual) MessageBox.Show(this, UiText.UpdateCheckFailed(ex.Message), UiText.UpdateTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
             _updateCheckRunning = false;
-            SetUpdateLink("检查更新");
+            SetUpdateLink(UiText.CheckUpdates);
         }
     }
 
@@ -77,7 +75,7 @@ public sealed partial class MainForm
             var progress = new Progress<int>(percent =>
             {
                 if (!IsDisposed && !Disposing && _statusHint is not null)
-                    _statusHint.Text = percent >= 100 ? "更新下载完成，正在校验…" : $"正在下载更新 {percent}%";
+                    _statusHint.Text = percent >= 100 ? UiText.UpdateDownloadVerifying : UiText.UpdateDownloading(percent);
             });
             installerPath = await _updateService.DownloadAsync(info.Installer, AppPaths.UpdateRoot, progress);
             if (IsDisposed || Disposing) return;
@@ -86,24 +84,24 @@ public sealed partial class MainForm
         catch (UpdateException ex)
         {
             if (!IsDisposed && !Disposing)
-                MessageBox.Show(this, ex.Message, "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, ex.Message, UiText.UpdateTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or JsonException)
         {
             if (!IsDisposed && !Disposing)
-                MessageBox.Show(this, "下载更新失败：" + ex.Message, "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, UiText.UpdateDownloadFailed(ex.Message), UiText.UpdateTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         finally
         {
-            if (!IsDisposed && !Disposing && _statusHint is not null) _statusHint.Text = StatusHintDefault;
+            if (!IsDisposed && !Disposing && _statusHint is not null) _statusHint.Text = UiText.StatusHintDefault;
         }
 
         if (IsDisposed || Disposing) return;
         var confirm = MessageBox.Show(this,
-            $"安装包已下载并通过 SHA-256 校验：\n{installerPath}\n\n安装会关闭 PixelCanvas，随后静默运行安装器。\n是否立即安装？",
-            "安装更新", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            UiText.UpdateInstallConfirm(installerPath),
+            UiText.UpdateInstallTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (confirm != DialogResult.Yes) return;
         if (!PrepareForUpdateInstall()) return;
 
@@ -115,8 +113,8 @@ public sealed partial class MainForm
         }
         catch (Exception ex) when (ex is UpdateException or IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
         {
-            MessageBox.Show(this, "无法启动更新安装器：" + ex.Message + "\n\n可手动运行：\n" + installerPath,
-                "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, UiText.UpdateLaunchFailed(ex.Message, installerPath),
+                UiText.UpdateTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -127,8 +125,8 @@ public sealed partial class MainForm
         if (_dirty)
         {
             var choice = MessageBox.Show(this,
-                "当前工程有未保存的修改。安装更新会关闭 PixelCanvas，是否先保存？",
-                "安装更新", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+                UiText.UpdateUnsavedBeforeInstall,
+                UiText.UpdateInstallTitle, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
             if (choice == DialogResult.Cancel) return false;
             if (choice == DialogResult.Yes)
             {
@@ -139,7 +137,7 @@ public sealed partial class MainForm
         }
         if (!SaveRecovery())
         {
-            MessageBox.Show(this, "无法写入自动恢复副本，已取消安装更新。", "安装更新",
+            MessageBox.Show(this, UiText.UpdateRecoveryFailed, UiText.UpdateInstallTitle,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }

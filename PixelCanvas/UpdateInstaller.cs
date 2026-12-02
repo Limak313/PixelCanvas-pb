@@ -32,22 +32,22 @@ internal static class UpdateInstaller
         string? expected = Environment.GetEnvironmentVariable(SignerThumbprintEnv);
         if (string.IsNullOrWhiteSpace(expected)) return true;
         expected = NormalizeThumbprint(expected);
-        if (expected.Length != 40) throw new UpdateException("更新签名者指纹配置格式不正确。");
+        if (expected.Length != 40) throw new UpdateException(UiText.InstallerThumbprintInvalid);
 
         int trustStatus = VerifyAuthenticode(installerPath);
         if (trustStatus == TrustENoSignature)
-            throw new UpdateException("安装包没有可读取的 Authenticode 签名，已停止更新。");
+            throw new UpdateException(UiText.InstallerMissingSignature);
         if (trustStatus != ErrorSuccess && trustStatus != CertEUntrustedRoot)
-            throw new UpdateException($"安装包 Authenticode 签名完整性校验失败（0x{trustStatus:X8}），已停止更新。");
+            throw new UpdateException(UiText.InstallerSignatureIntegrityFailed(trustStatus));
 
         string actual;
         try { actual = GetSignerThumbprint(installerPath); }
         catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
         {
-            throw new UpdateException("安装包没有可读取的 Authenticode 签名，已停止更新。", ex);
+            throw new UpdateException(UiText.InstallerMissingSignature, ex);
         }
         if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-            throw new UpdateException("安装包签名者与固定指纹不一致，已停止更新。");
+            throw new UpdateException(UiText.InstallerSignerMismatch);
         return true;
     }
 
@@ -113,7 +113,7 @@ internal static class UpdateInstaller
             UseShellExecute = true,
             WorkingDirectory = Path.GetDirectoryName(installerPath) ?? Path.GetTempPath(),
         };
-        if (Process.Start(start) is null) throw new UpdateException("无法启动更新安装器。");
+        if (Process.Start(start) is null) throw new UpdateException(UiText.InstallerLaunchError);
     }
 
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]

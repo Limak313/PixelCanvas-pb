@@ -30,7 +30,7 @@ public sealed partial class MainForm
     private bool _autosaveErrorShown;
 
     // ---------- 视图模式状态 ----------
-    private bool _immersive, _leftWasVisible, _rightWasVisible;
+    private bool _immersive, _leftWasVisible, _rightWasVisible, _bottomWasVisible;
     private FormBorderStyle _previousBorder;
     private FormWindowState _previousWindowState;
 

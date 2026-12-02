@@ -17,32 +17,33 @@ internal sealed class UpdateDialog : Form
     internal UpdateDialog(UpdateInfo? info, string currentVersion, bool autoCheck)
     {
         bool hasUpdate = info is not null;
-        Text = "软件更新";
+        Text = UiText.UpdateTitle;
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
-        ClientSize = hasUpdate ? new Size(640, 480) : new Size(520, 260);
-        BackColor = Color.FromArgb(31, 35, 43);
-        ForeColor = Color.FromArgb(228, 234, 241);
-        Font = new Font("Microsoft YaHei UI", 9F);
+        ClientSize = hasUpdate ? new Size(640, 480) : new Size(540, 260);
+        BackColor = PixelTheme.ChromeBg;
+        ForeColor = PixelTheme.TextPrimary;
+        Font = UiText.CreateUiFont(9F);
+        PixelTheme.ApplyDarkTitleBar(this);
 
-        var header = new Panel { Dock = DockStyle.Top, Height = 96, Padding = new Padding(24, 16, 24, 0) };
+        var header = new Panel { Dock = DockStyle.Top, Height = 96, Padding = new Padding(24, 16, 24, 0), BackColor = PixelTheme.ChromeBg };
         var title = new Label
         {
-            Text = hasUpdate ? $"发现新版本 {info!.Version}" : $"当前已是最新版本（{currentVersion}）",
+            Text = hasUpdate ? UiText.UpdateDialogNewVersion(info!.Version) : UiText.UpdateDialogUpToDate(currentVersion),
             Dock = DockStyle.Top, Height = 34,
             Font = new Font(Font.FontFamily, 15F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(136, 207, 245),
+            ForeColor = PixelTheme.AccentBright,
         };
         var subtitle = new Label
         {
             Text = hasUpdate
-                ? $"当前版本 {currentVersion}  ·  {info!.Installer.Name}  ·  {FormatSize(info.Installer.Size)}"
-                : $"更新源：{UpdateService.DefaultRepository}",
+                ? UiText.UpdateDialogSubtitleAvailable(currentVersion, info!.Installer.Name, FormatSize(info.Installer.Size))
+                : UiText.UpdateDialogSubtitleSource(UpdateService.DefaultRepository),
             Dock = DockStyle.Top, Height = 24,
-            ForeColor = Color.FromArgb(171, 185, 202),
+            ForeColor = PixelTheme.TextSecondary,
         };
         header.Controls.Add(subtitle);
         header.Controls.Add(title);
@@ -52,9 +53,9 @@ internal sealed class UpdateDialog : Form
         {
             var notesLabel = new Label
             {
-                Text = "更新说明", Dock = DockStyle.Top, Height = 26,
+                Text = UiText.UpdateDialogReleaseNotes, Dock = DockStyle.Top, Height = 26,
                 Padding = new Padding(24, 4, 0, 0),
-                ForeColor = Color.FromArgb(205, 215, 228),
+                ForeColor = PixelTheme.TextSecondary,
             };
             var notes = new TextBox
             {
@@ -63,54 +64,55 @@ internal sealed class UpdateDialog : Form
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
                 WordWrap = true,
-                BackColor = Color.FromArgb(25, 28, 34),
-                ForeColor = Color.FromArgb(224, 229, 237),
+                BackColor = PixelTheme.InputBg,
+                ForeColor = PixelTheme.TextPrimary,
                 BorderStyle = BorderStyle.FixedSingle,
-                Text = string.IsNullOrWhiteSpace(info!.Notes) ? "（该版本没有发布说明）" : info.Notes.Trim(),
+                Text = string.IsNullOrWhiteSpace(info!.Notes) ? UiText.UpdateDialogNoNotes : info.Notes.Trim(),
                 Margin = new Padding(24, 0, 24, 0),
             };
-            notesPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 0, 24, 8) };
+            PixelTheme.ApplyDarkScrollbars(notes);
+            notesPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 0, 24, 8), BackColor = PixelTheme.ChromeBg };
             notesPanel.Controls.Add(notes);
             notesPanel.Controls.Add(notesLabel);
         }
 
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 112, Padding = new Padding(24, 8, 24, 16) };
-        _autoCheck = new CheckBox
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 112, Padding = new Padding(24, 8, 24, 16), BackColor = PixelTheme.ChromeBg };
+        _autoCheck = new PixelCheckBox
         {
-            Text = "启动时自动检查更新",
+            Text = UiText.UpdateDialogAutoCheck,
             Checked = autoCheck,
             AutoSize = true,
             Location = new Point(24, 10),
-            ForeColor = Color.FromArgb(205, 215, 228),
+            ForeColor = PixelTheme.TextPrimary,
         };
         var releaseLink = new LinkLabel
         {
-            Text = hasUpdate ? "查看 Release 页面" : "查看 Releases 页面",
+            Text = hasUpdate ? UiText.UpdateDialogViewRelease : UiText.UpdateDialogViewReleases,
             AutoSize = true,
             Location = new Point(24, 40),
-            LinkColor = Color.FromArgb(129, 201, 239),
-            ActiveLinkColor = Color.FromArgb(255, 255, 255),
-            VisitedLinkColor = Color.FromArgb(129, 201, 239),
+            LinkColor = PixelTheme.Accent,
+            ActiveLinkColor = Color.White,
+            VisitedLinkColor = PixelTheme.Accent,
         };
         Uri targetPage = info?.ReleasePage ?? DefaultReleasesPage;
         releaseLink.LinkClicked += (_, _) => OpenReleasePage(targetPage);
         var crashLink = new LinkLabel
         {
-            Text = "打开崩溃报告目录",
+            Text = UiText.UpdateDialogOpenCrashReports,
             AutoSize = true,
-            Location = new Point(190, 40),
-            LinkColor = Color.FromArgb(171, 185, 202),
-            ActiveLinkColor = Color.FromArgb(255, 255, 255),
-            VisitedLinkColor = Color.FromArgb(171, 185, 202),
+            Location = new Point(24 + releaseLink.PreferredWidth + 24, 40),
+            LinkColor = PixelTheme.TextSecondary,
+            ActiveLinkColor = Color.White,
+            VisitedLinkColor = PixelTheme.TextSecondary,
         };
         crashLink.LinkClicked += (_, _) => CrashHandler.OpenCrashReportFolder();
 
         if (hasUpdate)
         {
-            var install = MakeButton("下载并安装", 116);
+            var install = MakeButton(UiText.UpdateDialogDownloadInstall, 148, PixelButtonTone.Primary);
             install.Location = new Point(ClientSize.Width - 24 - install.Width, 74);
             install.DialogResult = DialogResult.OK;
-            var later = MakeButton("稍后", 80);
+            var later = MakeButton(UiText.UpdateDialogLater, 88);
             later.Location = new Point(install.Left - 10 - later.Width, 74);
             later.DialogResult = DialogResult.Cancel;
             footer.Controls.AddRange(new Control[] { _autoCheck, releaseLink, crashLink, later, install });
@@ -119,7 +121,7 @@ internal sealed class UpdateDialog : Form
         }
         else
         {
-            var close = MakeButton("关闭", 88);
+            var close = MakeButton(UiText.Close, 88, PixelButtonTone.Primary);
             close.Location = new Point(ClientSize.Width - 24 - close.Width, 74);
             close.DialogResult = DialogResult.Cancel;
             footer.Controls.AddRange(new Control[] { _autoCheck, releaseLink, crashLink, close });
@@ -132,32 +134,26 @@ internal sealed class UpdateDialog : Form
         Controls.Add(header);
     }
 
-    private Button MakeButton(string text, int width)
+    private static PixelButton MakeButton(string text, int width, PixelButtonTone tone = PixelButtonTone.Default) => new()
     {
-        var button = new Button
-        {
-            Text = text, Width = width, Height = 32,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(49, 55, 66),
-            ForeColor = Color.FromArgb(235, 239, 245),
-        };
-        button.FlatAppearance.BorderColor = Color.FromArgb(72, 82, 98);
-        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(58, 66, 80);
-        return button;
-    }
+        Text = text,
+        Width = width,
+        Height = 32,
+        Tone = tone,
+    };
 
     private static void OpenReleasePage(Uri uri)
     {
         try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            MessageBox.Show("无法打开浏览器：" + ex.Message, "PixelCanvas", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(UiText.UpdateDialogOpenBrowserFailed(ex.Message), "PixelCanvas", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
     private static string FormatSize(long bytes)
     {
-        if (bytes <= 0) return "大小未知";
+        if (bytes <= 0) return UiText.UpdateDialogUnknownSize;
         if (bytes >= 1024 * 1024) return $"{bytes / 1024.0 / 1024.0:F1} MiB";
         return $"{Math.Max(1, bytes / 1024)} KiB";
     }

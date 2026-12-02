@@ -15,7 +15,8 @@ public sealed partial class MainForm : Form
     private CanvasControl _canvas = null!;
     private Panel _canvasPanel = null!;
     private Panel _leftSidebar = null!, _rightSidebar = null!;
-    private Control _leftHandle = null!, _rightHandle = null!, _commandBar = null!, _statusBar = null!;
+    private Panel _leftDock = null!, _rightDock = null!, _bottomDock = null!;
+    private Control _leftHandle = null!, _rightHandle = null!, _bottomHandle = null!, _commandBar = null!, _statusBar = null!;
     private CheckBox _referenceVisible = null!;
     private NumericUpDown _referenceOpacity = null!;
     private ComboBox _sizeCombo = null!;
@@ -32,6 +33,8 @@ public sealed partial class MainForm : Form
     private ComboBox _placementCombo = null!;
     private Label? _statusText, _statusHint;
     private Panel _gradientPreview = null!;
+    private Bitmap? _brandIcon;
+    private SidebarWheelFilter? _sidebarWheelFilter;
 
     private static readonly int[] PresetSizes = { 8, 16, 32, 64, 128, 256, 512 };
     private static readonly int[] ExportScales = { 1, 2, 4, 8, 16 };
@@ -41,7 +44,7 @@ public sealed partial class MainForm : Form
         _grid = new PixelGrid(width, height);
         _palette = new List<string>(Palettes.Db32);
         _currentColor = Argb.FromRgb(0x000000);
-        _layers.Add(new Layer("图层 1", _grid));
+        _layers.Add(new Layer(UiText.DefaultLayerName(1), _grid));
         _layers[0].SetHistoryBudget(_historyBudget);
         _frames.Add(new AnimationFrame(_layers));
 
@@ -55,22 +58,23 @@ public sealed partial class MainForm : Form
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         }
         catch { /* 图标提取失败时保留默认窗体图标 */ }
-        Font = new Font("Microsoft YaHei UI", 9F);
-        BackColor = Color.FromArgb(31, 35, 43);
-        ForeColor = Color.FromArgb(224, 229, 237);
+        Font = UiText.CreateUiFont(9F);
+        BackColor = PixelTheme.ChromeBg;
+        ForeColor = PixelTheme.TextPrimary;
+        PixelTheme.ApplyDarkTitleBar(this);
 
         BuildUi();
         RefreshLayerList();
         RebuildPaletteUi();
         UpdateUndoButtons();
-        UpdateSizeLabel();
+        RestoreSizeSelection();
         SetTool(ToolKind.Pencil);
         _updatePreferences = UpdatePreferencesFile.Load(AppPaths.LocalAppDataRoot);
         _autosaveTimer.Tick += (_, _) => { SaveRecovery(); };
     }
 
     private string TitleText() =>
-        $"PixelCanvas - {(_projectPath is null ? "未命名" : Path.GetFileName(_projectPath))}{(_dirty ? "*" : "")}";
+        $"PixelCanvas - {(_projectPath is null ? UiText.Untitled : Path.GetFileName(_projectPath))}{(_dirty ? "*" : "")}";
 
     private void UpdateTitle() => Text = TitleText();
 
@@ -96,12 +100,10 @@ public sealed partial class MainForm : Form
     private void BuildUi()
     {
         // 中间画布（Fill 停靠必须最先加入，布局引擎最后处理它）
-        _canvasPanel = new Panel
+        _canvasPanel = new PixelWorkspacePanel
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
-            BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(25, 28, 34),
         };
         _canvas = new CanvasControl(_grid);
         _canvas.Layers = _layers;
@@ -120,10 +122,10 @@ public sealed partial class MainForm : Form
             if (_statusHint is null) return;
             int x = Math.Clamp(e.X / _canvas.Zoom, 0, _grid.Width - 1);
             int y = Math.Clamp(e.Y / _canvas.Zoom, 0, _grid.Height - 1);
-            _statusHint.Text = $"X {x}   Y {y}     ·     滚轮缩放  /  中键平移";
+            _statusHint.Text = UiText.StatusCoordinates(x, y);
         };
-        _canvas.MouseLeave += (_, _) => { if (_statusHint is not null) _statusHint.Text = "滚轮缩放  /  中键平移"; };
-        _toolTip.SetToolTip(_canvasPanel, "在画布上滚动鼠标滚轮可缩放；放大后可使用滚动条移动画布。");
+        _canvas.MouseLeave += (_, _) => { if (_statusHint is not null) _statusHint.Text = UiText.StatusHintDefault; };
+        RegisterLocalizer(() => _toolTip.SetToolTip(_canvasPanel, UiText.CanvasPanelToolTip));
         _canvas.ColorPicked += SetCurrentColor;   // 统一入口：画布 / 调色板 / 预览同步
         _canvas.PixelsChanged += () => SetDirty();
         _canvas.StrokeCommitted += before =>
@@ -135,150 +137,221 @@ public sealed partial class MainForm : Form
             }
         };
 
-        var left = _leftSidebar = BuildLeftPanel();
-        var right = _rightSidebar = BuildRightPanel();
+        var left = BuildLeftPanel();
+        var right = BuildRightPanel();
+        _leftSidebar = left;
+        _rightSidebar = right;
 
         // 控件采用固定坐标布局，给文字和系统控件保留足够空间。
         ExpandSidebar(left, 1.5f);
         ExpandSidebar(right, 1.5f);
         StyleSidebar(left);
         StyleSidebar(right);
+        left.SyncContentLayout();
+        right.SyncContentLayout();
+
+        _sidebarWheelFilter = new SidebarWheelFilter(this, left, right);
+        Application.AddMessageFilter(_sidebarWheelFilter);
+
+        _animationBar = BuildAnimationBar();
+        (_leftDock, _leftHandle) = WrapWithInsetToggle(left, PixelToggleEdge.Left);
+        (_rightDock, _rightHandle) = WrapWithInsetToggle(right, PixelToggleEdge.Right);
+        (_bottomDock, _bottomHandle) = WrapWithInsetToggle(_animationBar, PixelToggleEdge.Bottom);
 
         Controls.Add(_canvasPanel);
-        Controls.Add(_leftHandle = BuildSidebarHandle(_leftSidebar, true));
-        Controls.Add(left);
-        Controls.Add(_rightHandle = BuildSidebarHandle(_rightSidebar, false));
-        Controls.Add(right);
+        Controls.Add(_leftDock);
+        Controls.Add(_rightDock);
+        Controls.Add(_bottomDock);
         Controls.Add(_statusBar = BuildStatusBar());
-        Controls.Add(_animationBar = BuildAnimationBar());
         Controls.Add(_commandBar = BuildCommandBar());
     }
 
     private Control BuildStatusBar()
     {
-        var bar = new Panel { Dock = DockStyle.Bottom, Height = 30, BackColor = Color.FromArgb(30, 34, 43), Padding = new Padding(12, 0, 12, 0) };
+        var bar = new Panel { Dock = DockStyle.Bottom, Height = 30, BackColor = PixelTheme.ChromeBg, Padding = new Padding(12, 1, 12, 0) };
+        bar.Paint += (_, e) =>
+        {
+            using var top = new Pen(PixelTheme.ChromeDivider);
+            e.Graphics.DrawLine(top, 0, 0, bar.Width, 0);
+        };
         _statusHint = new Label
         {
-            Dock = DockStyle.Right, Width = 270, Text = "滚轮缩放  /  中键平移",
-            TextAlign = ContentAlignment.MiddleRight, ForeColor = Color.FromArgb(150, 165, 184)
+            Dock = DockStyle.Right, AutoSize = true, Padding = new Padding(10, 0, 10, 0),
+            TextAlign = ContentAlignment.MiddleRight, ForeColor = PixelTheme.TextSecondary
         };
         _statusText = new Label
         {
             Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = Color.FromArgb(205, 218, 234), AutoEllipsis = true
+            ForeColor = PixelTheme.TextPrimary, AutoEllipsis = true
         };
         _updateLink = new LinkLabel
         {
-            Text = "检查更新", Dock = DockStyle.Right, Width = 76,
+            Dock = DockStyle.Right, AutoSize = true, Padding = new Padding(8, 0, 8, 0),
             TextAlign = ContentAlignment.MiddleCenter,
-            LinkColor = Color.FromArgb(129, 201, 239),
-            ActiveLinkColor = Color.FromArgb(255, 255, 255),
-            VisitedLinkColor = Color.FromArgb(129, 201, 239),
+            LinkColor = PixelTheme.Accent,
+            ActiveLinkColor = Color.White,
+            VisitedLinkColor = PixelTheme.Accent,
         };
         _updateLink.LinkClicked += async (_, _) => await CheckForUpdatesAsync(manual: true);
-        bar.Controls.Add(_updateLink);
+        var languageLink = BuildLanguageLink();
+        RegisterLocalizer(() =>
+        {
+            _statusHint.Text = UiText.StatusHintDefault;
+            _updateLink.Text = _updateCheckRunning ? UiText.CheckingUpdates : UiText.CheckUpdates;
+        });
         bar.Controls.Add(_statusText);
         bar.Controls.Add(_statusHint);
+        bar.Controls.Add(_updateLink);
+        bar.Controls.Add(languageLink);
         return bar;
     }
 
     private void UpdateStatus()
     {
         if (_statusText is null || _canvas is null || _layers.Count == 0) return;
-        string tool = _canvas.Tool switch
-        {
-            ToolKind.Pencil => "画笔",
-            ToolKind.Eraser => "橡皮",
-            ToolKind.Eyedropper => "取色",
-            ToolKind.Fill => "填充",
-            ToolKind.Line => "直线",
-            ToolKind.Rectangle => "矩形",
-            ToolKind.Ellipse => "椭圆",
-            ToolKind.Selection => "选区",
-            ToolKind.Gradient => "渐变",
-            _ => "工具"
-        };
+        string tool = UiText.ToolStatusName(_canvas.Tool);
         _statusText.Text = $"■  {tool}     ·     {_grid.Width} × {_grid.Height} PX     ·     {_canvas.Zoom}×     ·     {_layers[_activeLayer].Name}";
     }
 
-    private Control BuildSidebarHandle(Panel sidebar, bool isLeft)
+    /// <summary>
+    /// 将左/右/下边栏与其 14px 内嵌折叠条封装在同一个框体容器内：
+    /// 展开时箭头镶嵌在各自框线正中，收起时仅保留该 14px 纤细框条且不遮挡画布。
+    /// </summary>
+    private (Panel DockContainer, PixelEdgeToggle Toggle) WrapWithInsetToggle(Control content, PixelToggleEdge edge)
     {
-        var handle = new Panel
+        int contentExtent = edge == PixelToggleEdge.Bottom ? content.Height : content.Width;
+        var toggle = new PixelEdgeToggle(edge) { PanelVisible = true };
+        int toggleExtent = edge == PixelToggleEdge.Bottom ? toggle.Height : toggle.Width;
+
+        var dock = new Panel
         {
-            Dock = isLeft ? DockStyle.Left : DockStyle.Right,
-            Width = 24,
-            BackColor = Color.FromArgb(31, 35, 43),
+            Dock = edge switch
+            {
+                PixelToggleEdge.Left => DockStyle.Left,
+                PixelToggleEdge.Right => DockStyle.Right,
+                _ => DockStyle.Bottom,
+            },
+            BackColor = PixelTheme.SidebarBg,
         };
-        var button = new Button { Size = new Size(24, 54), TabStop = true };
-        StyleButton(button);
-        button.FlatAppearance.BorderSize = 0;
-        void UpdateArrow()
+        if (edge == PixelToggleEdge.Bottom) dock.Height = contentExtent + toggleExtent;
+        else dock.Width = contentExtent + toggleExtent;
+
+        content.Dock = DockStyle.Fill;
+        dock.Controls.Add(content);
+        dock.Controls.Add(toggle);
+
+        void SyncState(bool shown)
         {
-            button.Text = isLeft ? (sidebar.Visible ? "‹" : "›") : (sidebar.Visible ? "›" : "‹");
-            string side = isLeft ? "左侧栏" : "右侧栏";
-            _toolTip.SetToolTip(button, (sidebar.Visible ? "隐藏" : "显示") + side);
-            button.AccessibleName = (sidebar.Visible ? "隐藏" : "显示") + side;
+            toggle.PanelVisible = shown;
+            if (edge == PixelToggleEdge.Bottom) dock.Height = shown ? contentExtent + toggleExtent : toggleExtent;
+            else dock.Width = shown ? contentExtent + toggleExtent : toggleExtent;
+            string label = edge switch
+            {
+                PixelToggleEdge.Left => UiText.SidebarToggleText(true, shown),
+                PixelToggleEdge.Right => UiText.SidebarToggleText(false, shown),
+                _ => UiText.BottomBarToggleText(shown),
+            };
+            _toolTip.SetToolTip(toggle, label);
+            toggle.AccessibleName = label;
         }
-        button.Click += (_, _) => { sidebar.Visible = !sidebar.Visible; UpdateArrow(); };
-        sidebar.VisibleChanged += (_, _) => UpdateArrow();
-        handle.Resize += (_, _) => button.Location = new Point(0, Math.Max(0, (handle.ClientSize.Height - button.Height) / 2));
-        handle.Controls.Add(button);
-        UpdateArrow();
-        return handle;
+
+        toggle.Click += (_, _) =>
+        {
+            bool next = !toggle.PanelVisible;
+            content.Visible = next;
+            SyncState(next);
+        };
+        content.VisibleChanged += (_, _) =>
+        {
+            if (Visible) SyncState(content.Visible);
+        };
+        RegisterLocalizer(() => SyncState(Visible ? content.Visible : toggle.PanelVisible));
+        return (dock, toggle);
     }
 
     private Control BuildCommandBar()
     {
         var bar = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top, Height = 52, BackColor = Color.FromArgb(38, 43, 53),
-            Padding = new Padding(10, 7, 8, 5), WrapContents = false,
+            Dock = DockStyle.Top, Height = 50, BackColor = PixelTheme.ChromeBg,
+            Padding = new Padding(12, 8, 8, 6), WrapContents = false,
             FlowDirection = FlowDirection.LeftToRight,
+        };
+        bar.Paint += (_, e) =>
+        {
+            using var bottom = new Pen(PixelTheme.ChromeDivider);
+            e.Graphics.DrawLine(bottom, 0, bar.Height - 1, bar.Width, bar.Height - 1);
+        };
+        _brandIcon = PixelTheme.CreateBrandMosaicIcon();
+        var brandLogo = new PictureBox
+        {
+            Image = _brandIcon, Size = new Size(18, 18), SizeMode = PictureBoxSizeMode.CenterImage,
+            Margin = new Padding(0, 7, 6, 0), BackColor = Color.Transparent,
         };
         var brand = new Label
         {
-            Text = "▦  PIXEL", AutoSize = false, Width = 115, Height = 32,
-            TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(129, 201, 239),
-            Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 0, 12, 0)
+            Text = "PIXELCANVAS", AutoSize = true, MinimumSize = new Size(0, 32),
+            TextAlign = ContentAlignment.MiddleLeft, ForeColor = PixelTheme.AccentBright,
+            Font = UiText.CreateUiFont(9.5F, FontStyle.Bold), Margin = new Padding(0, 0, 14, 0)
         };
-        bar.Controls.Add(brand);
-        Button AddCommand(string text, string tip, Action action, int width = 72)
+        RegisterLocalizer(() =>
         {
-            var button = new Button { Text = text, Width = width, Height = 32, Margin = new Padding(0, 0, 6, 0) };
-            StyleButton(button);
-            _toolTip.SetToolTip(button, tip);
+            if (!string.Equals(brand.Font.FontFamily.Name, UiText.FontFamilyName, StringComparison.OrdinalIgnoreCase))
+            {
+                var old = brand.Font;
+                brand.Font = UiText.CreateUiFont(9.5F, FontStyle.Bold);
+                old.Dispose();
+            }
+        });
+        bar.Controls.Add(brandLogo);
+        bar.Controls.Add(brand);
+        PixelButton AddCommand(Func<string> text, Func<string> tip, Action action, int width = 70, PixelButtonTone tone = PixelButtonTone.Default)
+        {
+            var button = new PixelButton { Width = width, Height = 32, Margin = new Padding(0, 0, 6, 0), Tone = tone };
             button.Click += (_, _) => action();
             bar.Controls.Add(button);
+            RegisterLocalizer(() =>
+            {
+                button.Text = text();
+                _toolTip.SetToolTip(button, tip());
+            });
             return button;
         }
-        AddCommand("打开", "打开工程（Ctrl+O）", OpenProject);
-        AddCommand("保存", "保存工程（Ctrl+S）", SaveProject);
-        AddCommand("另存", "另存为（Ctrl+Shift+S）", SaveProjectAs);
-        _undoButton = AddCommand("撤销", "撤销当前图层（Ctrl+Z）", DoUndo);
-        _redoButton = AddCommand("重做", "重做当前图层（Ctrl+Y）", DoRedo);
-        AddCommand("适应", "将画布适应窗口", FitCanvas);
-        AddCommand("导出", "导出 PNG、GIF 或 SVG", ExportPng);
-        AddCommand("沉浸", "沉浸模式（F11）；快捷键帮助（F1）", ToggleImmersive);
+        AddCommand(() => UiText.CmdOpen, () => UiText.CmdOpenTip, OpenProject);
+        AddCommand(() => UiText.CmdSave, () => UiText.CmdSaveTip, SaveProject);
+        AddCommand(() => UiText.CmdSaveAs, () => UiText.CmdSaveAsTip, SaveProjectAs, 84);
+        _undoButton = AddCommand(() => UiText.CmdUndo, () => UiText.CmdUndoTip, DoUndo);
+        _redoButton = AddCommand(() => UiText.CmdRedo, () => UiText.CmdRedoTip, DoRedo);
+        AddCommand(() => UiText.CmdFit, () => UiText.CmdFitTip, FitCanvas);
+        AddCommand(() => UiText.CmdExport, () => UiText.CmdExportTip, ExportPng, 76, PixelButtonTone.Primary);
+        AddCommand(() => UiText.CmdImmersive, () => UiText.CmdImmersiveTip, ToggleImmersive);
         var placementLabel = new Label
         {
-            Text = "画布位置", AutoSize = false, Width = 90, Height = 32,
-            TextAlign = ContentAlignment.MiddleRight, ForeColor = Color.FromArgb(205, 215, 228),
-            Margin = new Padding(8, 0, 4, 0)
+            AutoSize = true, MinimumSize = new Size(0, 32),
+            TextAlign = ContentAlignment.MiddleRight, ForeColor = PixelTheme.TextSecondary,
+            Margin = new Padding(10, 0, 6, 0)
         };
-        var placement = _placementCombo = new ComboBox
+        var placement = _placementCombo = new PixelComboBox
         {
-            DropDownStyle = ComboBoxStyle.DropDownList, Width = 92,
-            BackColor = Color.FromArgb(49, 55, 66), ForeColor = Color.FromArgb(235, 239, 245),
-            Margin = new Padding(0, 4, 0, 0), AccessibleName = "画布位置"
+            Width = 112,
+            Margin = new Padding(0, 3, 0, 0)
         };
-        placement.Items.AddRange(new object[] { "左上", "居中" });
-        placement.SelectedIndex = 0;
         placement.SelectedIndexChanged += (_, _) =>
         {
+            if (_applyingLocalization) return;
             _centerCanvas = placement.SelectedIndex == 1;
             UpdateCanvasPlacement();
         };
-        _toolTip.SetToolTip(placement, "设置画布较小时在工作区中的位置。放大后仍可滚动和平移。");
+        RegisterLocalizer(() =>
+        {
+            placementLabel.Text = UiText.CanvasPositionLabel;
+            placement.AccessibleName = UiText.CanvasPositionLabel;
+            _toolTip.SetToolTip(placement, UiText.CanvasPositionTip);
+            int selected = placement.Items.Count == 0 ? 0 : Math.Clamp(placement.SelectedIndex, 0, 1);
+            placement.Items.Clear();
+            placement.Items.AddRange(new object[] { UiText.CanvasPositionTopLeft, UiText.CanvasPositionCenter });
+            placement.SelectedIndex = selected;
+        });
         bar.Controls.Add(placementLabel);
         bar.Controls.Add(placement);
         return bar;
@@ -292,30 +365,55 @@ public sealed partial class MainForm : Form
         int y = _centerCanvas ? Math.Max(0, (_canvasPanel.ClientSize.Height - _canvas.Height) / 2) : 0;
         var location = new Point(x + scroll.X, y + scroll.Y);
         if (_canvas.Location != location) _canvas.Location = location;
+        _canvasPanel.Invalidate();
     }
 
     private static void StyleButton(Button button)
     {
+        if (button is PixelButton) return;
         button.FlatStyle = FlatStyle.Flat;
-        button.FlatAppearance.BorderColor = Color.FromArgb(74, 82, 96);
-        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(70, 80, 96);
-        button.BackColor = Color.FromArgb(53, 60, 72);
-        button.ForeColor = Color.FromArgb(231, 235, 241);
+        button.FlatAppearance.BorderColor = PixelTheme.ControlBorder;
+        button.FlatAppearance.MouseOverBackColor = PixelTheme.ControlHover;
+        button.BackColor = PixelTheme.ControlBg;
+        button.ForeColor = PixelTheme.TextPrimary;
         button.UseVisualStyleBackColor = false;
     }
 
     private static void StyleSidebar(Control control)
     {
-        control.BackColor = Color.FromArgb(38, 43, 53);
-        control.ForeColor = Color.FromArgb(224, 229, 237);
-        if (control is Button button) StyleButton(button);
-        else if (control is TextBoxBase or ComboBox or NumericUpDown or ListBox)
+        if (control is PixelButton or PixelComboBox or PixelListBox or PixelCheckBox)
         {
-            control.BackColor = Color.FromArgb(49, 55, 66);
-            control.ForeColor = Color.FromArgb(235, 239, 245);
+            // 自绘像素控件已内建完整主题配色
         }
-        else if (control is Label label && label.ForeColor == Color.DimGray)
-            label.ForeColor = Color.FromArgb(172, 183, 197);
+        else if (control is PixelGroupBox)
+        {
+            control.BackColor = PixelTheme.CardBg;
+            control.ForeColor = PixelTheme.TextPrimary;
+        }
+        else if (control is TextBoxBase or NumericUpDown)
+        {
+            control.BackColor = PixelTheme.InputBg;
+            control.ForeColor = PixelTheme.TextPrimary;
+            if (control is NumericUpDown nud)
+            {
+                nud.BorderStyle = BorderStyle.FixedSingle;
+                PixelTheme.ApplyDarkScrollbars(nud);
+            }
+        }
+        else if (control is Button button) StyleButton(button);
+        else if (control is Label label)
+        {
+            label.BackColor = Color.Transparent;
+            label.ForeColor = label.ForeColor == Color.DimGray ? PixelTheme.TextSecondary : PixelTheme.TextPrimary;
+        }
+        else if (control is Panel panelControl)
+        {
+            bool insideCard = panelControl.Parent is PixelGroupBox;
+            if (panelControl.BorderStyle == BorderStyle.None)
+                panelControl.BackColor = insideCard ? PixelTheme.CardBg : PixelTheme.SidebarBg;
+            panelControl.ForeColor = PixelTheme.TextPrimary;
+            PixelTheme.ApplyDarkScrollbars(panelControl);
+        }
         foreach (Control child in control.Controls) StyleSidebar(child);
     }
 
@@ -356,53 +454,45 @@ public sealed partial class MainForm : Form
             Math.Max(0, (int)Math.Round(canvasY * newZoom - viewportPoint.Y)));
     }
 
-    private Button MakeButton(string text, int x, int y, int width) => new()
+    private PixelButton MakeButton(string text, int x, int y, int width, PixelButtonTone tone = PixelButtonTone.Default) => new()
     {
         Text = text,
         Location = new Point(x, y),
         Size = new Size(width, 26),
+        Tone = tone,
     };
 
-    private Panel BuildLeftPanel()
+    private PixelSidebarViewport BuildLeftPanel()
     {
-        var panel = new Panel { Dock = DockStyle.Left, Width = 194 };
-        var flow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoScroll = true,
-            Padding = new Padding(8, 8, 4, 8),
-        };
-        panel.Controls.Add(flow);
+        var panel = new PixelSidebarViewport { Dock = DockStyle.Left, Width = 178 };
+        var flow = panel.Content;
 
         // 画布尺寸
-        var sizeGroup = new GroupBox { Text = "画布尺寸", Width = 164, Height = 74, Margin = new Padding(0, 0, 0, 6) };
-        _sizeCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 10, Top = 24, Width = 144 };
+        var sizeGroup = new PixelGroupBox { AccentColor = PixelTheme.Accent, Width = 164, Height = 74, Margin = new Padding(0, 0, 0, 8) };
+        _sizeCombo = new PixelComboBox { Left = 10, Top = 24, Width = 144 };
         foreach (int s in PresetSizes) _sizeCombo.Items.Add($"{s}×{s}");
-        _sizeCombo.Items.Add("自定义…");
-        _toolTip.SetToolTip(_sizeCombo, "选择画布尺寸；更改尺寸会清空画布和撤销历史。");
+        _sizeCombo.Items.Add(UiText.SizeCustom);
         _sizeCombo.SelectedIndex = 2;   // 32×32
         _sizeCombo.SelectedIndexChanged += OnSizeComboChanged;
-        _sizeLabel = new Label { Text = "当前：32×32", Left = 10, Top = 50, AutoSize = true, ForeColor = Color.DimGray };
+        _sizeLabel = new Label { Left = 10, Top = 50, AutoSize = true, ForeColor = Color.DimGray };
         sizeGroup.Controls.Add(_sizeCombo);
         sizeGroup.Controls.Add(_sizeLabel);
         flow.Controls.Add(sizeGroup);
 
         // 工具
-        var toolGroup = new GroupBox { Text = "工具", Width = 164, Height = 190, Margin = new Padding(0, 0, 0, 6) };
-        AddToolButton(toolGroup, ToolKind.Pencil, "画笔", 0);
-        AddToolButton(toolGroup, ToolKind.Eraser, "橡皮", 1);
-        AddToolButton(toolGroup, ToolKind.Eyedropper, "取色", 2);
-        AddToolButton(toolGroup, ToolKind.Fill, "填充", 3);
-        AddToolButton(toolGroup, ToolKind.Line, "直线", 4);
-        AddToolButton(toolGroup, ToolKind.Rectangle, "矩形", 5);
-        AddToolButton(toolGroup, ToolKind.Ellipse, "椭圆", 6);
-        AddToolButton(toolGroup, ToolKind.Selection, "选区", 7);
-        AddToolButton(toolGroup, ToolKind.Gradient, "渐变", 8);
+        var toolGroup = new PixelGroupBox { AccentColor = PixelTheme.AccentBright, Width = 164, Height = 190, Margin = new Padding(0, 0, 0, 8) };
+        AddToolButton(toolGroup, ToolKind.Pencil, 0);
+        AddToolButton(toolGroup, ToolKind.Eraser, 1);
+        AddToolButton(toolGroup, ToolKind.Eyedropper, 2);
+        AddToolButton(toolGroup, ToolKind.Fill, 3);
+        AddToolButton(toolGroup, ToolKind.Line, 4);
+        AddToolButton(toolGroup, ToolKind.Rectangle, 5);
+        AddToolButton(toolGroup, ToolKind.Ellipse, 6);
+        AddToolButton(toolGroup, ToolKind.Selection, 7);
+        AddToolButton(toolGroup, ToolKind.Gradient, 8);
         flow.Controls.Add(toolGroup);
 
-        var gradientGroup = new GroupBox { Text = "渐变颜色", Width = 164, Height = 92, Margin = new Padding(0, 0, 0, 6) };
+        var gradientGroup = new PixelGroupBox { AccentColor = PixelTheme.VioletAccent, Width = 164, Height = 92, Margin = new Padding(0, 0, 0, 8) };
         _gradientPreview = new Panel { Left = 10, Top = 22, Width = 142, Height = 18, BorderStyle = BorderStyle.FixedSingle };
         _gradientPreview.Paint += (_, e) =>
         {
@@ -410,38 +500,34 @@ public sealed partial class MainForm : Form
             if (rect.Width < 1 || rect.Height < 1) return;
             using var brush = new LinearGradientBrush(rect, Color.FromArgb(_currentColor), Color.FromArgb(_canvas.GradientEndColor), 0f);
             e.Graphics.FillRectangle(brush, rect);
+            using var border = new Pen(PixelTheme.ControlBorder);
+            e.Graphics.DrawRectangle(border, 0, 0, rect.Width - 1, rect.Height - 1);
         };
-        var endColor = MakeButton("结束色…", 10, 50, 68);
-        var swapColors = MakeButton("交换颜色", 84, 50, 68);
-        _toolTip.SetToolTip(endColor, "选择渐变结束色（Ctrl+Shift+G）；起始色为当前画笔颜色。");
-        _toolTip.SetToolTip(swapColors, "交换渐变的起始色和结束色。");
+        var endColor = MakeButton("", 10, 50, 68);
+        var swapColors = MakeButton("", 84, 50, 68);
         endColor.Click += (_, _) => ChooseGradientEndColor();
         swapColors.Click += (_, _) => SwapGradientColors();
         gradientGroup.Controls.AddRange(new Control[] { _gradientPreview, endColor, swapColors });
         flow.Controls.Add(gradientGroup);
 
         // 画笔大小
-        var brushGroup = new GroupBox { Text = "画笔大小", Width = 164, Height = 62, Margin = new Padding(0, 0, 0, 6) };
-        _brushSize = new NumericUpDown { Left = 8, Top = 24, Width = 44, Minimum = 1, Maximum = 4, Value = 1 };
-        _toolTip.SetToolTip(_brushSize, "设置画笔和橡皮的大小，范围为 1–4 格。");
+        var brushGroup = new PixelGroupBox { AccentColor = PixelTheme.GoldAccent, Width = 164, Height = 62, Margin = new Padding(0, 0, 0, 8) };
+        _brushSize = new NumericUpDown { Left = 10, Top = 24, Width = 44, Minimum = 1, Maximum = 4, Value = 1 };
         _brushSize.ValueChanged += (_, _) =>
         {
             _canvas.BrushSize = (int)_brushSize.Value;
             _canvas.Invalidate();   // 刷新悬停高亮
         };
-        var brushTip = new Label { Text = "1–4 格", Left = 52, Top = 27, AutoSize = true, ForeColor = Color.DimGray };
+        var brushTip = new Label { Left = 60, Top = 27, AutoSize = true, ForeColor = Color.DimGray };
         brushGroup.Controls.Add(_brushSize);
         brushGroup.Controls.Add(brushTip);
         flow.Controls.Add(brushGroup);
 
         // 对称与显示
-        var mirrorGroup = new GroupBox { Text = "对称 / 显示", Width = 164, Height = 108, Margin = new Padding(0, 0, 0, 6) };
-        _mirrorHCheck = new CheckBox { Text = "水平镜像", Left = 10, Top = 22, AutoSize = true };
-        _mirrorVCheck = new CheckBox { Text = "垂直镜像", Left = 10, Top = 46, AutoSize = true };
-        _gridCheck = new CheckBox { Text = "网格线", Left = 10, Top = 70, AutoSize = true, Checked = true };
-        _toolTip.SetToolTip(_mirrorHCheck, "在画布左右对称的位置同时绘制。");
-        _toolTip.SetToolTip(_mirrorVCheck, "在画布上下对称的位置同时绘制。");
-        _toolTip.SetToolTip(_gridCheck, "显示或隐藏画布网格线；导出的图片不含网格线。");
+        var mirrorGroup = new PixelGroupBox { AccentColor = PixelTheme.MintAccent, Width = 164, Height = 108, Margin = new Padding(0, 0, 0, 8) };
+        _mirrorHCheck = new PixelCheckBox { Left = 10, Top = 22, AutoSize = true };
+        _mirrorVCheck = new PixelCheckBox { Left = 10, Top = 46, AutoSize = true };
+        _gridCheck = new PixelCheckBox { Left = 10, Top = 70, AutoSize = true, Checked = true };
         _mirrorHCheck.CheckedChanged += (_, _) => _canvas.MirrorH = _mirrorHCheck.Checked;
         _mirrorVCheck.CheckedChanged += (_, _) => _canvas.MirrorV = _mirrorVCheck.Checked;
         _gridCheck.CheckedChanged += (_, _) => { _canvas.ShowGrid = _gridCheck.Checked; _canvas.Invalidate(); };
@@ -449,49 +535,72 @@ public sealed partial class MainForm : Form
         flow.Controls.Add(mirrorGroup);
 
         // 编辑
-        var editGroup = new GroupBox { Text = "选区与清空", Width = 164, Height = 100, Margin = new Padding(0, 0, 0, 6) };
-        var clearButton = MakeButton("清空当前图层", 10, 56, 142);
-        _toolTip.SetToolTip(clearButton, "清空当前图层的像素；可通过撤销恢复。");
+        var editGroup = new PixelGroupBox { AccentColor = PixelTheme.CoralAccent, Width = 164, Height = 100, Margin = new Padding(0, 0, 0, 8) };
+        var clearButton = MakeButton("", 10, 56, 142);
         clearButton.Click += (_, _) => ClearCanvas();
         editGroup.Controls.Add(clearButton);
-        var copyButton = MakeButton("复制", 10, 22, 68);
-        var pasteButton = MakeButton("粘贴", 84, 22, 68);
-        _toolTip.SetToolTip(copyButton, "复制选区（Ctrl+C），使用程序内部剪贴板。");
-        _toolTip.SetToolTip(pasteButton, "粘贴选区（Ctrl+V），透明像素不会覆盖背景。");
+        var copyButton = MakeButton("", 10, 22, 68);
+        var pasteButton = MakeButton("", 84, 22, 68);
         copyButton.Click += (_, _) => _canvas.CopySelection();
         pasteButton.Click += (_, _) => { SetTool(ToolKind.Selection); _canvas.PasteSelection(); };
         editGroup.Controls.Add(copyButton);
         editGroup.Controls.Add(pasteButton);
         flow.Controls.Add(editGroup);
 
+        RegisterLocalizer(() =>
+        {
+            sizeGroup.Text = UiText.GroupCanvasSize;
+            int selectedSize = _sizeCombo.SelectedIndex;
+            _sizeCombo.Items[PresetSizes.Length] = UiText.SizeCustom;
+            _sizeCombo.SelectedIndex = selectedSize;
+            _toolTip.SetToolTip(_sizeCombo, UiText.SizeComboTip);
+
+            toolGroup.Text = UiText.GroupTools;
+
+            gradientGroup.Text = UiText.GroupGradient;
+            endColor.Text = UiText.GradientEndColor;
+            swapColors.Text = UiText.GradientSwap;
+            _toolTip.SetToolTip(endColor, UiText.GradientEndColorTip);
+            _toolTip.SetToolTip(swapColors, UiText.GradientSwapTip);
+
+            brushGroup.Text = UiText.GroupBrushSize;
+            _toolTip.SetToolTip(_brushSize, UiText.BrushSizeTip);
+            brushTip.Text = UiText.BrushSizeRange;
+
+            mirrorGroup.Text = UiText.GroupMirrorDisplay;
+            _mirrorHCheck.Text = UiText.MirrorHorizontal;
+            _mirrorVCheck.Text = UiText.MirrorVertical;
+            _gridCheck.Text = UiText.GridLines;
+            _toolTip.SetToolTip(_mirrorHCheck, UiText.MirrorHorizontalTip);
+            _toolTip.SetToolTip(_mirrorVCheck, UiText.MirrorVerticalTip);
+            _toolTip.SetToolTip(_gridCheck, UiText.GridLinesTip);
+
+            editGroup.Text = UiText.GroupSelectionClear;
+            copyButton.Text = UiText.SelectionCopy;
+            pasteButton.Text = UiText.SelectionPaste;
+            clearButton.Text = UiText.ClearCurrentLayer;
+            _toolTip.SetToolTip(copyButton, UiText.SelectionCopyTip);
+            _toolTip.SetToolTip(pasteButton, UiText.SelectionPasteTip);
+            _toolTip.SetToolTip(clearButton, UiText.ClearCurrentLayerTip);
+        });
+
         return panel;
     }
 
-    private void AddToolButton(GroupBox group, ToolKind tool, string text, int row)
+    private void AddToolButton(GroupBox group, ToolKind tool, int row)
     {
-        var b = new Button
+        var b = new PixelButton
         {
-            Text = text,
             Location = new Point(10 + row % 2 * 74, 20 + row / 2 * 32),
             Size = new Size(68, 26),
-            TextAlign = ContentAlignment.MiddleRight,
-            ImageAlign = ContentAlignment.MiddleLeft,
             Image = MakeToolIcon(tool),
-            AccessibleName = text,
         };
         b.Click += (_, _) => SetTool(tool);
-        _toolTip.SetToolTip(b, tool switch
+        RegisterLocalizer(() =>
         {
-            ToolKind.Pencil => "绘制像素（B）。按住左键拖动可连续绘制。",
-            ToolKind.Eraser => "擦除像素（E）。按住左键拖动可连续擦除。",
-            ToolKind.Eyedropper => "拾取画布上的颜色（I）；也可随时右键取色。",
-            ToolKind.Fill => "填充相连的同色区域（G）。",
-            ToolKind.Line => "拖动绘制直线（L）。",
-            ToolKind.Rectangle => "拖动绘制空心矩形（R）。",
-            ToolKind.Ellipse => "拖动绘制空心椭圆（O）。",
-            ToolKind.Selection => "拖动框选区域，再拖动选区移动（M）。Ctrl+C 复制，Ctrl+V 粘贴。",
-            ToolKind.Gradient => "拖动填充连续同色区域的线性渐变（D）。当前颜色为起始色。",
-            _ => text,
+            b.Text = UiText.ToolButtonName(tool);
+            b.AccessibleName = UiText.ToolStatusName(tool);
+            _toolTip.SetToolTip(b, UiText.ToolTipText(tool));
         });
         _toolButtons[tool] = b;
         group.Controls.Add(b);
@@ -511,13 +620,13 @@ public sealed partial class MainForm : Form
             ToolKind.Gradient => new[] { "..........", ".#.#.####.", ".#.#.####.", ".#.#.####.", ".#.#.####.", ".#.#.####.", ".#.#.####.", ".#.#.####.", "..........", ".........." },
             _ => new[] { "..........", ".##.##.##.", ".#......#.", "..........", ".#......#.", ".#......#.", "..........", ".##.##.##.", "..........", ".........." },
         };
-        var image = new Bitmap(24, 24);
+        var image = new Bitmap(20, 20);
         for (int y = 0; y < rows.Length; y++)
             for (int x = 0; x < rows[y].Length; x++)
                 if (rows[y][x] == '#')
                     for (int dy = 0; dy < 2; dy++)
                         for (int dx = 0; dx < 2; dx++)
-                            image.SetPixel(2 + x * 2 + dx, 2 + y * 2 + dy, Color.FromArgb(213, 229, 242));
+                            image.SetPixel(x * 2 + dx, y * 2 + dy, Color.FromArgb(228, 240, 255));
         return image;
     }
 
@@ -529,46 +638,48 @@ public sealed partial class MainForm : Form
         foreach (var (kind, button) in _toolButtons)
         {
             bool active = kind == tool;
-            button.BackColor = active ? Color.FromArgb(63, 119, 190) : Color.FromArgb(53, 60, 72);
-            button.ForeColor = active ? Color.White : Color.FromArgb(231, 235, 241);
+            if (button is PixelButton pb) pb.Active = active;
+            else
+            {
+                button.BackColor = active ? PixelTheme.AccentBg : PixelTheme.ControlBg;
+                button.ForeColor = active ? Color.White : PixelTheme.TextPrimary;
+            }
         }
     }
 
-    private Panel BuildRightPanel()
+    private PixelSidebarViewport BuildRightPanel()
     {
-        var panel = new Panel { Dock = DockStyle.Right, Width = 222 };
-        var flow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoScroll = true,
-            Padding = new Padding(4, 8, 8, 8),
-        };
-        panel.Controls.Add(flow);
+        var panel = new PixelSidebarViewport { Dock = DockStyle.Right, Width = 206 };
+        var flow = panel.Content;
 
         // 调色板
-        var paletteGroup = new GroupBox { Text = "颜色", Width = 192, Height = 224, Margin = new Padding(0, 0, 0, 6) };
+        var paletteGroup = new PixelGroupBox { AccentColor = PixelTheme.GoldAccent, Width = 192, Height = 224, Margin = new Padding(0, 0, 0, 8) };
         _paletteFlow = new FlowLayoutPanel
         {
             Left = 8, Top = 20, Width = 176, Height = 90,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             AutoScroll = true,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = PixelTheme.InputBg,
         };
-        var customButton = MakeButton("自定义颜色…", 8, 120, 118);
-        _toolTip.SetToolTip(customButton, "选择颜色并添加到调色板。");
+        var customButton = MakeButton("", 8, 120, 118);
         customButton.Click += (_, _) => AddCustomColor();
         _colorPreview = new Panel { Left = 134, Top = 120, Size = new Size(50, 26), BorderStyle = BorderStyle.FixedSingle };
+        _colorPreview.Paint += (_, e) =>
+        {
+            using var outer = new Pen(PixelTheme.ControlBorder);
+            e.Graphics.DrawRectangle(outer, 0, 0, _colorPreview.ClientSize.Width - 1, _colorPreview.ClientSize.Height - 1);
+            using var inner = new Pen(Color.FromArgb(140, Color.White));
+            e.Graphics.DrawRectangle(inner, 1, 1, _colorPreview.ClientSize.Width - 3, _colorPreview.ClientSize.Height - 3);
+        };
         paletteGroup.Controls.Add(_paletteFlow);
         paletteGroup.Controls.Add(customButton);
         paletteGroup.Controls.Add(_colorPreview);
-        var replace = MakeButton("替换颜色", 8, 153, 84);
-        var remove = MakeButton("删除颜色", 100, 153, 84);
-        var loadPalette = MakeButton("加载色板", 8, 187, 84);
-        var savePalette = MakeButton("保存色板", 100, 187, 84);
-        _toolTip.SetToolTip(replace, "替换当前帧当前图层中的一种颜色，可撤销。");
-        _toolTip.SetToolTip(remove, "从调色板移除当前颜色，不影响画布；至少保留一种颜色。");
+        var replace = MakeButton("", 8, 153, 84);
+        var remove = MakeButton("", 100, 153, 84);
+        var loadPalette = MakeButton("", 8, 187, 84);
+        var savePalette = MakeButton("", 100, 187, 84);
         replace.Click += (_, _) => ReplaceColorUi();
         remove.Click += (_, _) => RemovePaletteColor();
         loadPalette.Click += (_, _) => LoadPaletteUi();
@@ -577,49 +688,43 @@ public sealed partial class MainForm : Form
         flow.Controls.Add(paletteGroup);
 
         // 导出
-        var exportGroup = new GroupBox { Text = "导出设置", Width = 192, Height = 103, Margin = new Padding(0, 0, 0, 6) };
-        var scaleLabel = new Label { Text = "放大倍数：", Left = 8, Top = 18, AutoSize = true };
-        _scaleCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 8, Top = 34, Width = 176 };
+        var exportGroup = new PixelGroupBox { AccentColor = PixelTheme.Accent, Width = 192, Height = 108, Margin = new Padding(0, 0, 0, 8) };
+        var scaleLabel = new Label { Left = 8, Top = 20, AutoSize = true };
+        _scaleCombo = new PixelComboBox { Left = 8, Top = 38, Width = 176 };
         foreach (int s in ExportScales) _scaleCombo.Items.Add($"{s}×");
         _scaleCombo.SelectedIndex = 3;   // 默认 8×
-        _toolTip.SetToolTip(_scaleCombo, "选择导出图片的放大倍数，使用最近邻缩放。");
         exportGroup.Controls.Add(scaleLabel);
         exportGroup.Controls.Add(_scaleCombo);
-        var presetsButton = MakeButton("导出预设…", 8, 68, 176);
-        _toolTip.SetToolTip(presetsButton, "保存并复用 PNG、GIF 或精灵表的导出设置。");
+        var presetsButton = MakeButton("", 8, 72, 176);
         presetsButton.Click += (_, _) => ShowExportPresets();
         exportGroup.Controls.Add(presetsButton);
         flow.Controls.Add(exportGroup);
 
-        var referenceGroup = new GroupBox { Text = "参考图（仅显示）", Width = 192, Height = 120, Margin = new Padding(0, 0, 0, 6) };
-        var openReference = MakeButton("打开参考图…", 8, 22, 176);
-        var showReference = _referenceVisible = new CheckBox { Text = "显示参考图", Left = 8, Top = 55, AutoSize = true, Checked = true };
-        var opacityLabel = new Label { Text = "不透明度：", Left = 8, Top = 87, AutoSize = true };
+        var referenceGroup = new PixelGroupBox { AccentColor = PixelTheme.VioletAccent, Width = 192, Height = 120, Margin = new Padding(0, 0, 0, 8) };
+        var openReference = MakeButton("", 8, 22, 176);
+        var showReference = _referenceVisible = new PixelCheckBox { Left = 8, Top = 55, AutoSize = true, Checked = true };
+        var opacityLabel = new Label { Left = 8, Top = 87, AutoSize = true };
         var opacity = _referenceOpacity = new NumericUpDown { Left = 100, Top = 82, Width = 68, Minimum = 0, Maximum = 100, Value = 35, Increment = 5 };
         var opacityUnit = new Label { Text = "%", Left = 170, Top = 87, AutoSize = true };
-        _toolTip.SetToolTip(openReference, "打开本地图片并铺满画布作为临摹参考；不会保存到工程或导出图片。");
-        _toolTip.SetToolTip(showReference, "显示或隐藏参考图，不影响画布像素。");
-        _toolTip.SetToolTip(opacity, "调整参考图的不透明度。");
         openReference.Click += (_, _) => OpenReferenceImage();
         showReference.CheckedChanged += (_, _) => { _canvas.ShowReference = showReference.Checked; _canvas.Invalidate(); };
         opacity.ValueChanged += (_, _) => _canvas.ReferenceOpacity = (float)opacity.Value / 100f;
         referenceGroup.Controls.AddRange(new Control[] { openReference, showReference, opacityLabel, opacity, opacityUnit });
         flow.Controls.Add(referenceGroup);
 
-        var layerGroup = new GroupBox { Text = "图层（上方遮盖下方）", Width = 192, Height = 176, Margin = new Padding(0, 0, 0, 6) };
-        _layerList = new ListBox { Left = 8, Top = 22, Width = 176, Height = 74 };
+        var layerGroup = new PixelGroupBox { AccentColor = PixelTheme.MintAccent, Width = 192, Height = 176, Margin = new Padding(0, 0, 0, 8) };
+        _layerList = new PixelListBox { Left = 8, Top = 22, Width = 176, Height = 74 };
         _layerList.SelectedIndexChanged += (_, _) =>
         {
             if (_updatingLayers || _layerList.SelectedIndex < 0) return;
             _activeLayer = _layers.Count - 1 - _layerList.SelectedIndex;
             ActivateLayer();
         };
-        var addLayer = MakeButton("新建", 8, 100, 54);
-        var deleteLayer = MakeButton("删除", 69, 100, 54);
-        var visibility = MakeButton("显隐", 130, 100, 54);
-        _toolTip.SetToolTip(visibility, "显示或隐藏当前图层。");
-        var upLayer = MakeButton("上移", 8, 134, 84);
-        var downLayer = MakeButton("下移", 100, 134, 84);
+        var addLayer = MakeButton("", 8, 100, 54);
+        var deleteLayer = MakeButton("", 69, 100, 54);
+        var visibility = MakeButton("", 130, 100, 54);
+        var upLayer = MakeButton("", 8, 134, 84);
+        var downLayer = MakeButton("", 100, 134, 84);
         addLayer.Click += (_, _) => AddLayer();
         deleteLayer.Click += (_, _) => DeleteLayer();
         visibility.Click += (_, _) => ToggleLayerVisibility();
@@ -629,6 +734,41 @@ public sealed partial class MainForm : Form
         flow.Controls.Add(layerGroup);
         flow.Controls.SetChildIndex(layerGroup, 1);
 
+        RegisterLocalizer(() =>
+        {
+            paletteGroup.Text = UiText.GroupColors;
+            customButton.Text = UiText.CustomColor;
+            _toolTip.SetToolTip(customButton, UiText.CustomColorTip);
+            replace.Text = UiText.ReplaceColor;
+            remove.Text = UiText.RemoveColor;
+            loadPalette.Text = UiText.LoadPalette;
+            savePalette.Text = UiText.SavePalette;
+            _toolTip.SetToolTip(replace, UiText.ReplaceColorTip);
+            _toolTip.SetToolTip(remove, UiText.RemoveColorTip);
+
+            exportGroup.Text = UiText.GroupExport;
+            scaleLabel.Text = UiText.ExportScaleLabel;
+            _toolTip.SetToolTip(_scaleCombo, UiText.ExportScaleTip);
+            presetsButton.Text = UiText.ExportPresetsButton;
+            _toolTip.SetToolTip(presetsButton, UiText.ExportPresetsTip);
+
+            referenceGroup.Text = UiText.GroupReference;
+            openReference.Text = UiText.OpenReference;
+            showReference.Text = UiText.ShowReference;
+            opacityLabel.Text = UiText.OpacityLabel;
+            _toolTip.SetToolTip(openReference, UiText.OpenReferenceTip);
+            _toolTip.SetToolTip(showReference, UiText.ShowReferenceTip);
+            _toolTip.SetToolTip(opacity, UiText.OpacityTip);
+
+            layerGroup.Text = UiText.GroupLayers;
+            addLayer.Text = UiText.LayerNew;
+            deleteLayer.Text = UiText.LayerDelete;
+            visibility.Text = UiText.LayerToggleVisibility;
+            _toolTip.SetToolTip(visibility, UiText.LayerToggleVisibilityTip);
+            upLayer.Text = UiText.LayerMoveUp;
+            downLayer.Text = UiText.LayerMoveDown;
+        });
+
         return panel;
     }
 
@@ -636,8 +776,8 @@ public sealed partial class MainForm : Form
     {
         using var dialog = new OpenFileDialog
         {
-            Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*",
-            Title = "选择参考图",
+            Filter = UiText.ReferenceOpenFilter,
+            Title = UiText.ReferenceOpenTitle,
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
@@ -647,7 +787,7 @@ public sealed partial class MainForm : Form
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
         {
-            MessageBox.Show(this, "无法打开参考图：" + ex.Message, "参考图", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, UiText.ReferenceOpenFailed(ex.Message), UiText.ReferenceDialogTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -672,12 +812,12 @@ public sealed partial class MainForm : Form
 
     private void AddLayer()
     {
-        if (_layers.Count >= 32) { MessageBox.Show(this, "最多支持 32 个图层。"); return; }
-        if (_frames.Count > 1 && _frames.Sum(f => (long)f.Layers.Count * _grid.Width * _grid.Height) + (long)_grid.Width * _grid.Height > ProjectFile.MaxAnimationPixels) { MessageBox.Show(this, "动画帧总像素已达上限。", "图层"); return; }
+        if (_layers.Count >= 32) { MessageBox.Show(this, UiText.LayerMaxReached); return; }
+        if (_frames.Count > 1 && _frames.Sum(f => (long)f.Layers.Count * _grid.Width * _grid.Height) + (long)_grid.Width * _grid.Height > ProjectFile.MaxAnimationPixels) { MessageBox.Show(this, UiText.AnimationPixelLimitReached, UiText.LayerTitle); return; }
         int number = 1;
-        while (_layers.Any(l => l.Name == $"图层 {number}")) number++;
+        while (_layers.Any(l => l.Name == UiText.DefaultLayerName(number))) number++;
         RecordStructure();
-        var layer = new Layer($"图层 {number}", new PixelGrid(_grid.Width, _grid.Height));
+        var layer = new Layer(UiText.DefaultLayerName(number), new PixelGrid(_grid.Width, _grid.Height));
         layer.SetHistoryBudget(_historyBudget);
         _layers.Insert(++_activeLayer, layer);
         RefreshLayerList(); ActivateLayer(); SetDirty();
@@ -685,8 +825,8 @@ public sealed partial class MainForm : Form
 
     private void DeleteLayer()
     {
-        if (_layers.Count == 1) { MessageBox.Show(this, "至少保留一个图层。"); return; }
-        if (MessageBox.Show(this, $"确定删除“{_layers[_activeLayer].Name}”？可用 Ctrl+Z 撤销。", "删除图层", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+        if (_layers.Count == 1) { MessageBox.Show(this, UiText.LayerMinRequired); return; }
+        if (MessageBox.Show(this, UiText.DeleteLayerConfirm(_layers[_activeLayer].Name), UiText.DeleteLayerTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
         RecordStructure();
         _layers.RemoveAt(_activeLayer);
         _activeLayer = Math.Min(_activeLayer, _layers.Count - 1);
@@ -722,44 +862,44 @@ public sealed partial class MainForm : Form
     private void RemovePaletteColor()
     {
         int index = _palette.FindIndex(color => color.Equals(Argb.ToRgbHex(_currentColor), StringComparison.OrdinalIgnoreCase));
-        if (index < 0) { MessageBox.Show(this, "当前颜色不在调色板中。", "调色板"); return; }
-        if (_palette.Count == 1) { MessageBox.Show(this, "至少保留一种颜色。", "调色板"); return; }
+        if (index < 0) { MessageBox.Show(this, UiText.ColorNotInPalette, UiText.PaletteTitle); return; }
+        if (_palette.Count == 1) { MessageBox.Show(this, UiText.PaletteMinRequired, UiText.PaletteTitle); return; }
         _palette.RemoveAt(index); RebuildPaletteUi(); SetDirty();
     }
 
     private void ReplaceColorUi()
     {
         if (_playing || _canvas.InteractionInProgress) return;
-        if (!_layers[_activeLayer].Visible) { MessageBox.Show(this, "请先显示当前图层。", "替换颜色"); return; }
+        if (!_layers[_activeLayer].Visible) { MessageBox.Show(this, UiText.ShowCurrentLayerFirst, UiText.ReplaceColorTitle); return; }
         using var source = new ColorDialog { FullOpen = true, Color = Color.FromArgb(_currentColor) };
-        MessageBox.Show(this, "接下来选择要被替换的颜色。", "替换颜色");
+        MessageBox.Show(this, UiText.ReplaceColorPickSource, UiText.ReplaceColorTitle);
         if (source.ShowDialog(this) != DialogResult.OK) return;
         using var target = new ColorDialog { FullOpen = true, Color = Color.FromArgb(_currentColor) };
-        MessageBox.Show(this, "接下来选择替换后的颜色。", "替换颜色");
+        MessageBox.Show(this, UiText.ReplaceColorPickTarget, UiText.ReplaceColorTitle);
         if (target.ShowDialog(this) != DialogResult.OK) return;
         var args = new System.Text.Json.Nodes.JsonObject { ["from_color"] = $"#{source.Color.R:X2}{source.Color.G:X2}{source.Color.B:X2}", ["to_color"] = $"#{target.Color.R:X2}{target.Color.G:X2}{target.Color.B:X2}" };
         var (_, count) = McpCanvas.ReplaceColor(args, _layers, _activeLayer);
         if (count > 0) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
-        MessageBox.Show(this, $"已替换 {count} 个像素。", "替换颜色");
+        MessageBox.Show(this, UiText.ReplaceColorDone(count), UiText.ReplaceColorTitle);
     }
 
     private void LoadPaletteUi()
     {
         if (_playing) return;
-        using var dialog = new OpenFileDialog { Filter = "PixelCanvas 调色板 (*.pxpal)|*.pxpal", InitialDirectory = OutputPaths.DirectoryPath(".pxpal") };
+        using var dialog = new OpenFileDialog { Filter = UiText.PaletteFileFilter, InitialDirectory = OutputPaths.DirectoryPath(".pxpal") };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try { ApplyPalette(PaletteFile.Load(dialog.FileName)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
-        { MessageBox.Show(this, "无法加载调色板：" + ex.Message, "调色板", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        { MessageBox.Show(this, UiText.PaletteLoadFailed(ex.Message), UiText.PaletteTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
     }
 
     private void SavePaletteUi()
     {
-        using var dialog = new SaveFileDialog { Filter = "PixelCanvas 调色板 (*.pxpal)|*.pxpal", InitialDirectory = OutputPaths.DirectoryPath(".pxpal"), FileName = "palette.pxpal" };
+        using var dialog = new SaveFileDialog { Filter = UiText.PaletteFileFilter, InitialDirectory = OutputPaths.DirectoryPath(".pxpal"), FileName = "palette.pxpal" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try { PaletteFile.Save(dialog.FileName, _palette, overwrite: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { MessageBox.Show(this, "无法保存调色板：" + ex.Message, "调色板", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        { MessageBox.Show(this, UiText.PaletteSaveFailed(ex.Message), UiText.PaletteTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
     }
 
     private void RebuildPaletteUi()
@@ -778,7 +918,7 @@ public sealed partial class MainForm : Form
                 Tag = hex,
             };
             swatch.FlatAppearance.BorderSize = 1;
-            _toolTip.SetToolTip(swatch, $"选择颜色 #{hex}");
+            _toolTip.SetToolTip(swatch, UiText.SwatchToolTip(hex));
             swatch.Click += SwatchClick;
             _paletteFlow.Controls.Add(swatch);
             _swatches.Add(swatch);
@@ -801,11 +941,12 @@ public sealed partial class MainForm : Form
         {
             var swatch = _swatches[i];
             bool selected = swatch.Tag is string tagHex && string.Equals(tagHex, currentHex, StringComparison.OrdinalIgnoreCase);
-            swatch.FlatAppearance.BorderColor = selected ? Color.FromArgb(0, 120, 215) : Color.FromArgb(150, 150, 150);
+            swatch.FlatAppearance.BorderColor = selected ? PixelTheme.AccentBright : PixelTheme.CardBorderDark;
             swatch.FlatAppearance.BorderSize = selected ? 3 : 1;
         }
         // 预览：0（透明）显示为白色底，其余直接显示当前颜色
         _colorPreview.BackColor = _currentColor == 0 ? Color.White : Color.FromArgb(_currentColor);
+        _colorPreview.Invalidate();
     }
 
     private void AddCustomColor()
@@ -823,7 +964,7 @@ public sealed partial class MainForm : Form
         {
             if (_palette.Count >= ProjectFile.MaxPaletteColors)
             {
-                MessageBox.Show(this, $"调色板最多支持 {ProjectFile.MaxPaletteColors} 种颜色。", "调色板", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, UiText.PaletteMaxColors(ProjectFile.MaxPaletteColors), UiText.PaletteTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             _palette.Add(hex);       // 追加到调色板末尾
@@ -853,6 +994,7 @@ public sealed partial class MainForm : Form
 
     private void OnSizeComboChanged(object? sender, EventArgs e)
     {
+        if (_applyingLocalization) return;
         int index = _sizeCombo.SelectedIndex;
         if (index < 0) return;
 
@@ -877,8 +1019,8 @@ public sealed partial class MainForm : Form
     {
         if (w == _grid.Width && h == _grid.Height) return true;
         var r = MessageBox.Show(this,
-            $"切换为 {w}×{h} 将清空所有帧及撤销历史，确定继续吗？",
-            "切换画布尺寸", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            UiText.ResizeConfirm(w, h),
+            UiText.ResizeTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
         if (r != DialogResult.OK) return false;
         ApplyCanvasSize(w, h);
         return true;
@@ -887,7 +1029,7 @@ public sealed partial class MainForm : Form
     private void ApplyCanvasSize(int w, int h)
     {
         _grid = new PixelGrid(w, h);
-        _layers = new List<Layer> { new("图层 1", _grid) };
+        _layers = new List<Layer> { new(UiText.DefaultLayerName(1), _grid) };
         _frames = new List<AnimationFrame> { new(_layers) }; _activeFrame = 0;
         _structureUndo.Clear();
         _historyBudget = new HistoryBudget();
@@ -915,7 +1057,7 @@ public sealed partial class MainForm : Form
 
     private void UpdateSizeLabel()
     {
-        _sizeLabel.Text = $"当前：{_grid.Width}×{_grid.Height}";
+        _sizeLabel.Text = UiText.CurrentSizeLabel(_grid.Width, _grid.Height);
         UpdateStatus();
     }
 
@@ -929,25 +1071,26 @@ public sealed partial class MainForm : Form
 
         public SizeDialog(int curW, int curH)
         {
-            Text = "自定义画布尺寸";
+            Text = UiText.CustomSizeTitle;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = MinimizeBox = false;
             ClientSize = new Size(450, 195);
-            Font = new Font("Microsoft YaHei UI", 9F);
+            Font = UiText.CreateUiFont(9F);
 
-            var lblW = new Label { Text = "宽（4–512）：", Location = new Point(24, 27), AutoSize = true };
+            var lblW = new Label { Text = UiText.CustomSizeWidthLabel, Location = new Point(24, 27), AutoSize = true };
             _w.SetBounds(180, 21, 210, 35);
             _w.Text = curW.ToString();
-            var lblH = new Label { Text = "高（4–512）：", Location = new Point(24, 78), AutoSize = true };
+            var lblH = new Label { Text = UiText.CustomSizeHeightLabel, Location = new Point(24, 78), AutoSize = true };
             _h.SetBounds(180, 72, 210, 35);
             _h.Text = curH.ToString();
-            var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Location = new Point(180, 132), Size = new Size(105, 39) };
+            var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(180, 132), Size = new Size(105, 36), Tone = PixelButtonTone.Primary };
             ok.Click += OnOk;
-            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Location = new Point(300, 132), Size = new Size(105, 39) };
+            var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(300, 132), Size = new Size(105, 36) };
             Controls.AddRange(new Control[] { lblW, _w, lblH, _h, ok, cancel });
             AcceptButton = ok;
             CancelButton = cancel;
+            PixelTheme.ApplyThemeTree(this);
         }
 
         private void OnOk(object? sender, EventArgs e)
@@ -955,7 +1098,7 @@ public sealed partial class MainForm : Form
             if (!int.TryParse(_w.Text.Trim(), out int w) || !int.TryParse(_h.Text.Trim(), out int h)
                 || w < 4 || w > 512 || h < 4 || h > 512)
             {
-                MessageBox.Show(this, "宽和高必须是 4–512 之间的整数。", "输入有误",
+                MessageBox.Show(this, UiText.CustomSizeInvalidMessage, UiText.CustomSizeInvalidTitle,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 DialogResult = DialogResult.None;   // 校验不通过：不关闭对话框
                 return;
@@ -1033,7 +1176,7 @@ public sealed partial class MainForm : Form
     {
         if (!_layers[_activeLayer].Visible) return;
         if (!HasAnyPixel(_grid)) return;         // 已是空画布：不必弹确认框，也不产生历史步骤
-        if (MessageBox.Show(this, "确定要清空当前图层吗？（清空后可通过撤销恢复）", "清空图层",
+        if (MessageBox.Show(this, UiText.ClearLayerConfirm, UiText.ClearLayerTitle,
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
         int[] before = _grid.Snapshot();
         _grid.Clear();
@@ -1065,14 +1208,14 @@ public sealed partial class MainForm : Form
     {
         using var dialog = new SaveFileDialog
         {
-            Filter = "像素画布工程 (*.pxproj)|*.pxproj|所有文件 (*.*)|*.*",
+            Filter = UiText.ProjectFileFilter,
             InitialDirectory = OutputPaths.DirectoryPath(".pxproj", _frames.Count > 1),
-            FileName = _projectPath is null ? "未命名.pxproj" : Path.GetFileName(_projectPath),
+            FileName = _projectPath is null ? UiText.DefaultProjectFileName : Path.GetFileName(_projectPath),
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         byte[]? expected;
         try { expected = Fingerprint(dialog.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, "无法检查目标文件：" + ex.Message, "保存工程", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+        catch (Exception ex) { MessageBox.Show(this, UiText.CannotCheckTargetFile(ex.Message), UiText.SaveProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
         if (!TryWriteProject(dialog.FileName, expected, useCurrentFingerprint: false)) return;
         _projectPath = dialog.FileName;
         _dirty = false;
@@ -1086,13 +1229,13 @@ public sealed partial class MainForm : Form
         if (_projectPath != null) return true;
         using var dlg = new SaveFileDialog
         {
-            Filter = "像素画布工程 (*.pxproj)|*.pxproj|所有文件 (*.*)|*.*",
+            Filter = UiText.ProjectFileFilter,
             InitialDirectory = OutputPaths.DirectoryPath(".pxproj", _frames.Count > 1),
-            FileName = "未命名.pxproj",
+            FileName = UiText.DefaultProjectFileName,
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return false;
         try { _projectFingerprint = Fingerprint(dlg.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, "无法检查目标文件：" + ex.Message, "保存工程", MessageBoxButtons.OK, MessageBoxIcon.Error); return false; }
+        catch (Exception ex) { MessageBox.Show(this, UiText.CannotCheckTargetFile(ex.Message), UiText.SaveProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return false; }
         _projectPath = dlg.FileName;
         return true;
     }
@@ -1103,7 +1246,7 @@ public sealed partial class MainForm : Form
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length > ProjectFile.MaxFileBytes) throw new IOException($"工程文件超过 {ProjectFile.MaxFileBytes / 1024 / 1024} MiB 上限。");
+            if (stream.Length > ProjectFile.MaxFileBytes) throw new IOException(UiText.ProjectFileTooLarge(ProjectFile.MaxFileBytes / 1024 / 1024));
             return SHA256.HashData(stream);
         }
         catch (FileNotFoundException) { return null; }
@@ -1116,10 +1259,10 @@ public sealed partial class MainForm : Form
     private void WriteProjectChecked(string path, byte[]? expected)
     {
         if (!SameFingerprint(expected, Fingerprint(path)))
-            throw new IOException("工程文件已被其他程序修改、替换或删除，请另存为新文件后再继续。");
+            throw new IOException(UiText.ProjectChangedExternally);
         SyncCurrentFrame();
         ProjectFile.Save(path, _layers, _activeLayer, _palette, overwrite: expected is not null, frames: _frames, activeFrame: _activeFrame, framesPerSecond: _fps);
-        _projectFingerprint = Fingerprint(path) ?? throw new IOException("保存后无法确认工程文件，请检查保存位置。");
+        _projectFingerprint = Fingerprint(path) ?? throw new IOException(UiText.ProjectVerifyAfterSaveFailed);
     }
 
     private bool TryWriteProject(string path, byte[]? expected = null, bool useCurrentFingerprint = true)
@@ -1131,7 +1274,7 @@ public sealed partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "保存失败：" + ex.Message, "保存工程",
+            MessageBox.Show(this, UiText.SaveFailed(ex.Message), UiText.SaveProjectTitle,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
@@ -1141,13 +1284,13 @@ public sealed partial class MainForm : Form
     {
         using var dlg = new OpenFileDialog
         {
-            Filter = "像素画布工程 (*.pxproj)|*.pxproj|所有文件 (*.*)|*.*",
+            Filter = UiText.ProjectFileFilter,
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
         if (_dirty)
         {
-            var choice = MessageBox.Show(this, "当前工程有未保存的修改，是否保存？", "打开工程",
+            var choice = MessageBox.Show(this, UiText.UnsavedChangesPrompt, UiText.OpenProjectTitle,
                 MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
             if (choice == DialogResult.Cancel) return;
             if (choice == DialogResult.Yes)
@@ -1160,19 +1303,19 @@ public sealed partial class MainForm : Form
 
         byte[]? before;
         try { before = Fingerprint(dlg.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, "无法检查工程：" + ex.Message, "打开工程", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+        catch (Exception ex) { MessageBox.Show(this, UiText.CannotInspectProject(ex.Message), UiText.OpenProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
         var result = ProjectFile.TryLoad(dlg.FileName, out string error);
         if (result is null)
         {
-            MessageBox.Show(this, "无法打开工程：" + error, "打开工程",
+            MessageBox.Show(this, UiText.CannotOpenProject(error), UiText.OpenProjectTitle,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;                              // 校验失败：当前画布保持不变
         }
 
         byte[]? after;
         try { after = Fingerprint(dlg.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, "无法检查工程：" + ex.Message, "打开工程", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-        if (before is null || !SameFingerprint(before, after)) { MessageBox.Show(this, "工程在读取时发生变化，请重试。", "打开工程", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+        catch (Exception ex) { MessageBox.Show(this, UiText.CannotInspectProject(ex.Message), UiText.OpenProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+        if (before is null || !SameFingerprint(before, after)) { MessageBox.Show(this, UiText.ProjectChangedWhileReading, UiText.OpenProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
         ApplyLoadedProject(result, dlg.FileName, after!);
     }
 
@@ -1216,9 +1359,7 @@ public sealed partial class MainForm : Form
         bool animation = _frames.Count > 1;
         using var dlg = new SaveFileDialog
         {
-            Filter = animation
-                ? "GIF 动画 (*.gif)|*.gif|PNG 图片 (*.png)|*.png|SVG 矢量 (*.svg)|*.svg"
-                : "PNG 图片 (*.png)|*.png|SVG 矢量 (*.svg)|*.svg|GIF 动画 (*.gif)|*.gif",
+            Filter = animation ? UiText.ExportFilterAnimation : UiText.ExportFilterStatic,
             InitialDirectory = OutputPaths.DirectoryPath(animation ? ".gif" : ".png", animation),
             FileName = $"pixel-art-{_grid.Width}x{_grid.Height}" + (animation ? ".gif" : ".png"),
         };
@@ -1254,7 +1395,7 @@ public sealed partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "导出失败：" + ex.Message, "导出图片或动画",
+            MessageBox.Show(this, UiText.ExportFailed(ex.Message), UiText.ExportFailedTitle,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
@@ -1267,38 +1408,40 @@ public sealed partial class MainForm : Form
         bool projectUsable = count is >= 1 and <= 255;
         using var dialog = new Form
         {
-            Text = "GIF 调色板",
-            ClientSize = new Size(430, 166),
+            Text = UiText.GifPaletteTitle,
+            ClientSize = new Size(470, 174),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MinimizeBox = false,
             MaximizeBox = false,
-            ShowInTaskbar = false
+            ShowInTaskbar = false,
+            Font = UiText.CreateUiFont(9F),
         };
         var auto = new RadioButton
         {
-            Text = "自动：最多 255 色，超出后用内置色板量化",
-            Left = 18, Top = 18, Width = 390, Height = 24, Checked = true,
-            AccessibleName = "GIF 自动调色板"
+            Text = UiText.GifPaletteAuto,
+            Left = 18, Top = 18, Width = 432, Height = 24, Checked = true,
+            AccessibleName = UiText.GifPaletteAutoAccessible
         };
         var project = new RadioButton
         {
             Text = projectUsable
-                ? $"工程调色板：{count} 色，按索引输出，画面外颜色映射到最近色"
-                : $"工程调色板：{count} 色，超过 255 色不可用",
-            Left = 18, Top = 52, Width = 390, Height = 24,
+                ? UiText.GifPaletteProjectUsable(count)
+                : UiText.GifPaletteProjectTooMany(count),
+            Left = 18, Top = 52, Width = 432, Height = 24,
             Enabled = projectUsable,
-            AccessibleName = "GIF 工程调色板"
+            AccessibleName = UiText.GifPaletteProjectAccessible
         };
         var hint = new Label
         {
-            Text = "固定索引色会让导出结果与工程色板完全一致，适合后续引擎或 GIF 调色板替换。",
-            Left = 18, Top = 82, Width = 390, Height = 34, ForeColor = SystemColors.GrayText
+            Text = UiText.GifPaletteHint,
+            Left = 18, Top = 82, Width = 432, Height = 38, ForeColor = PixelTheme.TextSecondary
         };
-        var ok = new Button { Text = "导出", Left = 232, Top = 126, Width = 84, DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "取消", Left = 326, Top = 126, Width = 84, DialogResult = DialogResult.Cancel };
+        var ok = new PixelButton { Text = UiText.ExportButton, Left = 272, Top = 130, Width = 84, Height = 30, DialogResult = DialogResult.OK, Tone = PixelButtonTone.Primary };
+        var cancel = new PixelButton { Text = UiText.Cancel, Left = 366, Top = 130, Width = 84, Height = 30, DialogResult = DialogResult.Cancel };
         dialog.Controls.AddRange(new Control[] { auto, project, hint, ok, cancel });
         dialog.AcceptButton = ok; dialog.CancelButton = cancel;
+        PixelTheme.ApplyThemeTree(dialog);
         if (dialog.ShowDialog(this) != DialogResult.OK) return false;
         if (project.Checked) palette = _palette.Select(PaletteFile.ToArgb).ToArray();
         return true;
@@ -1320,7 +1463,20 @@ public sealed partial class MainForm : Form
 
         if (e.KeyCode == Keys.F2 && !e.Control && !e.Alt && !e.Shift)
         {
-            MessageBox.Show(this, $"{_statusText?.Text}\n颜色：#{Argb.ToRgbHex(_currentColor)}　画笔大小：{_brushSize.Value}\n当前图层：{(_layers[_activeLayer].Visible ? "显示" : "隐藏")}\n水平镜像：{(_mirrorHCheck.Checked ? "开" : "关")}　垂直镜像：{(_mirrorVCheck.Checked ? "开" : "关")}　网格：{(_gridCheck.Checked ? "开" : "关")}\n参考图：{(_referenceVisible.Checked ? "显示" : "隐藏")}，不透明度 {_referenceOpacity.Value}%\n导出放大：{_scaleCombo.SelectedItem}\n画布位置：{_placementCombo.SelectedItem}", "当前画布状态", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this,
+                UiText.StatusSummaryBody(
+                    _statusText?.Text,
+                    Argb.ToRgbHex(_currentColor),
+                    _brushSize.Value,
+                    _layers[_activeLayer].Visible,
+                    _mirrorHCheck.Checked,
+                    _mirrorVCheck.Checked,
+                    _gridCheck.Checked,
+                    _referenceVisible.Checked,
+                    _referenceOpacity.Value,
+                    _scaleCombo.SelectedItem,
+                    _placementCombo.SelectedItem),
+                UiText.StatusSummaryTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
             if (_immersive) _canvas.Focus();
             e.Handled = true; e.SuppressKeyPress = true; return;
         }
@@ -1417,14 +1573,14 @@ public sealed partial class MainForm : Form
         SuspendLayout();
         if (!_immersive)
         {
-            _leftWasVisible = _leftSidebar.Visible;
-            _rightWasVisible = _rightSidebar.Visible;
+            _leftWasVisible = Visible ? _leftSidebar.Visible : (_leftHandle is PixelEdgeToggle lt && lt.PanelVisible);
+            _rightWasVisible = Visible ? _rightSidebar.Visible : (_rightHandle is PixelEdgeToggle rt && rt.PanelVisible);
+            _bottomWasVisible = Visible ? _animationBar.Visible : (_bottomHandle is PixelEdgeToggle bt && bt.PanelVisible);
             _previousBorder = FormBorderStyle;
             _previousWindowState = WindowState;
             _immersive = true;
-            _leftSidebar.Visible = _rightSidebar.Visible = false;
-            _leftHandle.Visible = _rightHandle.Visible = false;
-            _commandBar.Visible = _statusBar.Visible = _animationBar.Visible = false;
+            _leftDock.Visible = _rightDock.Visible = _bottomDock.Visible = false;
+            _commandBar.Visible = _statusBar.Visible = false;
             WindowState = FormWindowState.Normal;
             FormBorderStyle = FormBorderStyle.None;
             WindowState = FormWindowState.Maximized;
@@ -1433,10 +1589,14 @@ public sealed partial class MainForm : Form
         {
             WindowState = FormWindowState.Normal;
             FormBorderStyle = _previousBorder;
+            _leftDock.Visible = _rightDock.Visible = _bottomDock.Visible = true;
             _leftSidebar.Visible = _leftWasVisible;
             _rightSidebar.Visible = _rightWasVisible;
-            _leftHandle.Visible = _rightHandle.Visible = true;
-            _commandBar.Visible = _statusBar.Visible = _animationBar.Visible = true;
+            _animationBar.Visible = _bottomWasVisible;
+            if (_leftHandle is PixelEdgeToggle lt) lt.PanelVisible = _leftWasVisible;
+            if (_rightHandle is PixelEdgeToggle rt) rt.PanelVisible = _rightWasVisible;
+            if (_bottomHandle is PixelEdgeToggle bt) bt.PanelVisible = _bottomWasVisible;
+            _commandBar.Visible = _statusBar.Visible = true;
             WindowState = _previousWindowState;
             _immersive = false;
         }
@@ -1448,68 +1608,70 @@ public sealed partial class MainForm : Form
     {
         using var dialog = new Form
         {
-            Text = "快捷键指南", StartPosition = FormStartPosition.CenterParent,
-            ClientSize = new Size(990, 810), MinimumSize = new Size(800, 600),
-            BackColor = Color.FromArgb(31, 35, 43), ForeColor = Color.FromArgb(228, 234, 241),
-            Font = new Font("Microsoft YaHei UI", 9F), ShowInTaskbar = false,
+            Text = UiText.ShortcutsTitle, StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(1020, 810), MinimumSize = new Size(820, 600),
+            BackColor = PixelTheme.ChromeBg, ForeColor = PixelTheme.TextPrimary,
+            Font = UiText.CreateUiFont(9F), ShowInTaskbar = false,
             MaximizeBox = false, MinimizeBox = false,
         };
-        var header = new Panel { Dock = DockStyle.Top, Height = 92, Padding = new Padding(24, 10, 24, 0) };
+        PixelTheme.ApplyDarkTitleBar(dialog);
+        var header = new Panel { Dock = DockStyle.Top, Height = 92, Padding = new Padding(24, 10, 24, 0), BackColor = PixelTheme.ChromeBg };
         var title = new Label
         {
-            Text = "快捷键指南", Dock = DockStyle.Top, Height = 40,
-            Font = new Font(dialog.Font.FontFamily, 14F, FontStyle.Bold), ForeColor = Color.FromArgb(136, 207, 245)
+            Text = UiText.ShortcutsTitle, Dock = DockStyle.Top, Height = 40,
+            Font = new Font(dialog.Font.FontFamily, 14F, FontStyle.Bold), ForeColor = PixelTheme.AccentBright
         };
         var subtitle = new Label
         {
-            Text = "绘图时按 F1 随时打开  ·  F2 查看当前状态", Dock = DockStyle.Top, Height = 30,
-            ForeColor = Color.FromArgb(171, 185, 202)
+            Text = UiText.ShortcutsSubtitle, Dock = DockStyle.Top, Height = 30,
+            ForeColor = PixelTheme.TextSecondary
         };
         header.Controls.Add(subtitle);
         header.Controls.Add(title);
 
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 65, Padding = new Padding(20, 8, 20, 8) };
-        var close = new Button { Text = "关闭  Esc", Dock = DockStyle.Right, Width = 125, DialogResult = DialogResult.Cancel };
-        StyleButton(close);
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 65, Padding = new Padding(20, 12, 20, 12), BackColor = PixelTheme.ChromeBg };
+        var close = new PixelButton { Text = UiText.ShortcutsClose, Dock = DockStyle.Right, Width = 128, DialogResult = DialogResult.Cancel, Tone = PixelButtonTone.Primary };
         footer.Controls.Add(close);
         dialog.CancelButton = close;
         dialog.AcceptButton = close;
 
-        var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(18, 0, 18, 0) };
+        var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(18, 0, 18, 0), BackColor = PixelTheme.ChromeBg };
         columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         FlowLayoutPanel MakeColumn()
         {
-            return new FlowLayoutPanel
+            var col = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill, AutoScroll = true, FlowDirection = FlowDirection.TopDown,
-                WrapContents = false, Padding = new Padding(4, 0, 8, 8)
+                WrapContents = false, Padding = new Padding(4, 0, 8, 8), BackColor = PixelTheme.ChromeBg
             };
+            PixelTheme.ApplyDarkScrollbars(col);
+            return col;
         }
         var left = MakeColumn();
         var right = MakeColumn();
         columns.Controls.Add(left, 0, 0);
         columns.Controls.Add(right, 1, 0);
 
-        void AddSection(FlowLayoutPanel column, string heading, params (string Keys, string Action)[] shortcuts)
+        void AddSection(FlowLayoutPanel column, string heading, Color accent, (string Keys, string Action)[] shortcuts)
         {
-            var group = new GroupBox
+            var group = new PixelGroupBox
             {
-                Text = heading, Width = 420, Height = 30 + shortcuts.Length * 34,
-                Margin = new Padding(0, 0, 0, 12), ForeColor = Color.FromArgb(139, 205, 239)
+                Text = heading, AccentColor = accent, Width = 446, Height = 38 + shortcuts.Length * 34,
+                Margin = new Padding(0, 0, 0, 12)
             };
             for (int i = 0; i < shortcuts.Length; i++)
             {
-                int y = 24 + i * 34;
+                int y = 30 + i * 34;
                 var keys = new Label
                 {
-                    Text = shortcuts[i].Keys, Left = 12, Top = y, Width = 205, Height = 30,
-                    TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(229, 235, 245)
+                    Text = shortcuts[i].Keys, Left = 14, Top = y, Width = 205, Height = 28,
+                    TextAlign = ContentAlignment.MiddleLeft, ForeColor = PixelTheme.AccentBright, BackColor = Color.Transparent
                 };
                 var action = new Label
                 {
-                    Text = shortcuts[i].Action, Left = 218, Top = y, Width = 190, Height = 30,
-                    TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(181, 193, 210)
+                    Text = shortcuts[i].Action, Left = 222, Top = y, Width = 212, Height = 28,
+                    TextAlign = ContentAlignment.MiddleLeft, ForeColor = PixelTheme.TextPrimary, BackColor = Color.Transparent
                 };
                 group.Controls.Add(keys);
                 group.Controls.Add(action);
@@ -1517,28 +1679,12 @@ public sealed partial class MainForm : Form
             column.Controls.Add(group);
         }
 
-        AddSection(left, "模式与画布",
-            ("F11 / Esc", "沉浸模式 / 退出"), ("F1 / F2", "快捷键 / 当前状态"),
-            ("滚轮", "缩放画布"), ("中键拖动 / 空格 + 拖动", "平移画布"),
-            ("F", "适应窗口"), ("Ctrl + Shift + D", "自定义画布尺寸"),
-            ("Ctrl + Shift + P", "切换左上 / 居中"));
-        AddSection(left, "绘图工具",
-            ("B / E", "画笔 / 橡皮"), ("I / G", "取色 / 填充"),
-            ("L / R / O", "直线 / 矩形 / 椭圆"), ("M / D", "选区 / 渐变"),
-            ("+ / -", "调整画笔大小"), (", / .", "切换调色板颜色"),
-            ("C", "自定义颜色"), ("Ctrl + Shift + G", "设置渐变结束色"), ("H / V", "水平 / 垂直镜像"), ("T", "网格线"));
+        AddSection(left, UiText.ShortcutsSectionMode, PixelTheme.Accent, UiText.ShortcutsModeItems());
+        AddSection(left, UiText.ShortcutsSectionTools, PixelTheme.GoldAccent, UiText.ShortcutsToolItems());
 
-        AddSection(right, "编辑与选区",
-            ("Ctrl + Z / Y", "撤销 / 重做"), ("Ctrl + Shift + Z", "重做"),
-            ("Ctrl + C / V", "复制 / 粘贴选区"), ("Ctrl + Delete", "清空当前图层"));
-        AddSection(right, "图层",
-            ("[ / ]", "选择下方 / 上方图层"), ("Ctrl + Shift + N", "新建图层"),
-            ("Ctrl + Shift + Delete", "删除图层"), ("Ctrl + Shift + H", "显示 / 隐藏图层"),
-            ("Ctrl + Alt + ↑ / ↓", "图层上移 / 下移"));
-        AddSection(right, "文件与参考图",
-            ("Ctrl + S / O / E", "保存 / 打开 / 导出"), ("Ctrl + Shift + S", "另存为"), ("Ctrl + Shift + X", "切换导出倍数"),
-            ("Ctrl + Shift + R", "打开参考图"), ("Ctrl + Shift + T", "显示 / 隐藏参考图"),
-            ("Alt + ↑ / ↓", "参考图不透明度"));
+        AddSection(right, UiText.ShortcutsSectionEdit, PixelTheme.CoralAccent, UiText.ShortcutsEditItems());
+        AddSection(right, UiText.ShortcutsSectionLayers, PixelTheme.MintAccent, UiText.ShortcutsLayerItems());
+        AddSection(right, UiText.ShortcutsSectionFiles, PixelTheme.VioletAccent, UiText.ShortcutsFileItems());
 
         dialog.Controls.Add(columns);
         dialog.Controls.Add(footer);
@@ -1579,7 +1725,7 @@ public sealed partial class MainForm : Form
 
         if (!_dirty) { CloseRecovery(); return; }
 
-        var choice = MessageBox.Show(this, "当前工程有未保存的修改，是否保存？", "关闭 PixelCanvas",
+        var choice = MessageBox.Show(this, UiText.UnsavedChangesPrompt, UiText.CloseAppTitle,
             MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
         if (choice == DialogResult.Cancel)
         {
@@ -1619,10 +1765,10 @@ public sealed partial class MainForm : Form
                 catch (IOException) { continue; }
                 using (candidateLock)
                 {
-                    var choice = MessageBox.Show(this, $"发现 {File.GetLastWriteTime(candidate):yyyy-MM-dd HH:mm} 的自动保存副本。是否恢复？\n选择“否”可保留副本，稍后再恢复。", "恢复未保存的作品", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    var choice = MessageBox.Show(this, UiText.RecoveryPromptBody(File.GetLastWriteTime(candidate)), UiText.RecoveryPromptTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                     if (choice != DialogResult.Yes) break;
                     var result = ProjectFile.TryLoad(candidate, out string error);
-                    if (result is null) { MessageBox.Show(this, "恢复失败，副本已保留：" + error, "恢复作品", MessageBoxButtons.OK, MessageBoxIcon.Error); break; }
+                    if (result is null) { MessageBox.Show(this, UiText.RecoveryFailed(error), UiText.RecoveryFailedTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); break; }
                     // 先写入当前会话的副本，确认成功后才移除旧副本。
                     ProjectFile.Save(RecoveryPath, result.Layers, result.ActiveLayer, result.Palette, frames: result.Frames, activeFrame: result.ActiveFrame, framesPerSecond: result.FramesPerSecond);
                     _frames = result.Frames; _activeFrame = result.ActiveFrame; _fps = result.FramesPerSecond;
@@ -1656,7 +1802,7 @@ public sealed partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "无法启用自动保存，仍可手动保存工程：" + ex.Message, "自动保存", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, UiText.AutosaveInitFailed(ex.Message), UiText.AutosaveTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -1677,7 +1823,7 @@ public sealed partial class MainForm : Form
             if (!_autosaveErrorShown)
             {
                 _autosaveErrorShown = true;
-                MessageBox.Show(this, "自动保存失败，请手动保存工程：" + ex.Message, "自动保存", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, UiText.AutosaveFailed(ex.Message), UiText.AutosaveTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             return false;
         }

@@ -312,11 +312,14 @@ public sealed class CanvasControl : Control
         var dest = new Rectangle(0, 0, _grid.Width * _zoom, _grid.Height * _zoom);
 
         g.InterpolationMode = InterpolationMode.NearestNeighbor;   // 最近邻：像素锐利
-        g.PixelOffsetMode = PixelOffsetMode.None;                  // 整数像素对齐，避免半像素边缘发虚
         g.SmoothingMode = SmoothingMode.None;                      // 网格线/选区关闭抗锯齿
 
         // 1) 透明格棋盘格
+        g.PixelOffsetMode = PixelOffsetMode.None;
         g.FillRectangle(GetCheckerBrush(), dest);
+
+        // 2) 位图缩放必须使用 PixelOffsetMode.Half，避免最近邻放大向左上偏移半个缩放格（错位到网格十字中心）。
+        g.PixelOffsetMode = PixelOffsetMode.Half;
 
         // 参考图只参与屏幕显示，不改变工程像素或导出位图。
         if (ShowReference && _referenceImage is not null && _referenceOpacity > 0)
@@ -331,10 +334,11 @@ public sealed class CanvasControl : Control
         // 洋葱皮只用于显示，位于当前帧下方，不写入合成位图或工程。
         if (_onionPrevious is not null) g.DrawImage(_onionPrevious, dest, 0, 0, _grid.Width, _grid.Height, GraphicsUnit.Pixel);
         if (_onionNext is not null) g.DrawImage(_onionNext, dest, 0, 0, _grid.Width, _grid.Height, GraphicsUnit.Pixel);
-        // 2) 像素数据（透明像素透出参考图和棋盘格）
+        // 像素数据（透明像素透出参考图和棋盘格）
         g.DrawImage(_bitmap, dest, 0, 0, _grid.Width, _grid.Height, GraphicsUnit.Pixel);
 
-        // 3) 网格线：格子显示尺寸小于 4px 时自动隐藏（无论开关状态）
+        // 3) 网格线、选区与悬停框切回整数像素对齐，保持 1px 线条锐利不偏移
+        g.PixelOffsetMode = PixelOffsetMode.None;
         if (ShowGrid && _zoom >= 4)
         {
             using var pen = new Pen(Color.FromArgb(170, 170, 170));

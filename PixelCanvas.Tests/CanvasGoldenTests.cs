@@ -123,6 +123,38 @@ public sealed class CanvasGoldenTests
 
     [Fact]
     [Trait("Category", "UiHost")]
+    public void OnPaint_AlignsZoomedPixelsInsideGridCellWithoutHalfCellShift()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            var grid = new PixelGrid(4, 4);
+            grid.Set(1, 1, Argb.FromRgb(0x000000));
+            using var canvas = new CanvasControl(grid) { ShowGrid = true };
+            canvas.SetZoom(16);
+            canvas.CreateControl();
+
+            using var rendered = new Bitmap(64, 64);
+            using (var g = Graphics.FromImage(rendered))
+            {
+                var onPaint = typeof(CanvasControl).GetMethod("OnPaint", Flags)!;
+                onPaint.Invoke(canvas, new object[] { new PaintEventArgs(g, new Rectangle(0, 0, 64, 64)) });
+            }
+
+            // 像素 (1,1) 在 Zoom=16 下应严格落在 [16..31, 16..31] 格内（x=16 / y=16 上有 1px 网格线）。
+            Assert.Equal(Color.Black.ToArgb(), rendered.GetPixel(18, 18).ToArgb());
+            Assert.Equal(Color.Black.ToArgb(), rendered.GetPixel(24, 24).ToArgb());
+            Assert.Equal(Color.Black.ToArgb(), rendered.GetPixel(31, 31).ToArgb());
+
+            // 绝不能因 PixelOffsetMode.None 导致向左上偏移半格（落在十字交叉点附近的相邻格里）。
+            Assert.NotEqual(Color.Black.ToArgb(), rendered.GetPixel(12, 12).ToArgb());
+            Assert.NotEqual(Color.Black.ToArgb(), rendered.GetPixel(24, 12).ToArgb());
+            Assert.NotEqual(Color.Black.ToArgb(), rendered.GetPixel(12, 24).ToArgb());
+            Assert.NotEqual(Color.Black.ToArgb(), rendered.GetPixel(36, 36).ToArgb());
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
     public void Golden_Eraser()
     {
         UiTestSupport.RunInSta(() =>

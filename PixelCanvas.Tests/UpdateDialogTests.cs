@@ -9,21 +9,32 @@ public class UpdateDialogTests
         "1.1.0",
         "v1.1.0",
         new Uri("https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.1.0"),
-        "更新说明",
+        "Release notes",
         new UpdateAsset(
             "PixelCanvas-1.1.0-win-x64-setup.exe",
             new Uri("https://example.test/PixelCanvas-1.1.0-win-x64-setup.exe"),
             new Uri("https://example.test/PixelCanvas-1.1.0-win-x64-setup.exe.sha256"),
             59538481));
 
-    [Fact]
-    public void Dialog_ReflectsAutoCheckAndOffersInstall()
+    [Theory]
+    [InlineData(UiLanguage.ZhCn, "下载并安装", "稍后")]
+    [InlineData(UiLanguage.En, "Download & Install", "Later")]
+    public void Dialog_ReflectsAutoCheckAndOffersInstall(UiLanguage language, string installText, string laterText)
     {
-        using var dialog = new UpdateDialog(Info(), "1.0.47", autoCheck: false);
-        dialog.CreateControl();
-        Assert.False(dialog.AutoCheck);
-        Assert.NotNull(FindButton(dialog, "下载并安装"));
-        Assert.NotNull(FindButton(dialog, "稍后"));
+        UiLanguage previous = UiText.CurrentLanguage;
+        try
+        {
+            UiText.CurrentLanguage = language;
+            using var dialog = new UpdateDialog(Info(), "1.0.47", autoCheck: false);
+            dialog.CreateControl();
+            Assert.False(dialog.AutoCheck);
+            Assert.NotNull(FindButton(dialog, installText));
+            Assert.NotNull(FindButton(dialog, laterText));
+        }
+        finally
+        {
+            UiText.CurrentLanguage = previous;
+        }
     }
 
     [Fact]
@@ -34,14 +45,25 @@ public class UpdateDialogTests
         Assert.True(dialog.AutoCheck);
     }
 
-    [Fact]
-    public void Dialog_UpToDateModeAllowsSettingsWithoutInstallButton()
+    [Theory]
+    [InlineData(UiLanguage.ZhCn, "下载并安装", "关闭")]
+    [InlineData(UiLanguage.En, "Download & Install", "Close")]
+    public void Dialog_UpToDateModeAllowsSettingsWithoutInstallButton(UiLanguage language, string installText, string closeText)
     {
-        using var dialog = new UpdateDialog(null, "1.1.0", autoCheck: true);
-        dialog.CreateControl();
-        Assert.True(dialog.AutoCheck);
-        Assert.Null(FindButton(dialog, "下载并安装"));
-        Assert.NotNull(FindButton(dialog, "关闭"));
+        UiLanguage previous = UiText.CurrentLanguage;
+        try
+        {
+            UiText.CurrentLanguage = language;
+            using var dialog = new UpdateDialog(null, "1.1.0", autoCheck: true);
+            dialog.CreateControl();
+            Assert.True(dialog.AutoCheck);
+            Assert.Null(FindButton(dialog, installText));
+            Assert.NotNull(FindButton(dialog, closeText));
+        }
+        finally
+        {
+            UiText.CurrentLanguage = previous;
+        }
     }
 
     private static Button? FindButton(Control parent, string text)

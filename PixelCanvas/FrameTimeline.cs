@@ -2,10 +2,10 @@ using System.Drawing.Drawing2D;
 
 namespace PixelCanvas;
 
-/// <summary>横向帧缩略图；仅绘制滚动区域中可见的帧。</summary>
+/// <summary>横向像素帧缩略图时间轴；仅绘制滚动区域中可见的帧。</summary>
 internal sealed class FrameTimeline : Control
 {
-    internal const int CellWidth = 78;
+    internal const int CellWidth = 84;
     internal readonly record struct FrameDrop(int Pressed, int Target, bool Move);
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal IReadOnlyList<AnimationFrame> Frames { get; set; } = Array.Empty<AnimationFrame>();
@@ -14,12 +14,20 @@ internal sealed class FrameTimeline : Control
     internal event Action<int>? FrameSelected;
     internal event Action<int, int>? FrameMoved;
     private int _pressed = -1;
+    private int _hovered = -1;
     private Point _down;
 
     internal FrameTimeline()
     {
-        DoubleBuffered = true; Height = 84; AccessibleName = "动画帧缩略图时间轴";
+        DoubleBuffered = true; Height = 92; AccessibleName = UiText.FrameTimelineControlAccessible;
         SetStyle(ControlStyles.Selectable, true); TabStop = true;
+        Cursor = Cursors.Hand;
+    }
+
+    internal void ApplyLocalization()
+    {
+        AccessibleName = UiText.FrameTimelineControlAccessible;
+        Invalidate();
     }
 
     internal void UpdateFrames(IReadOnlyList<AnimationFrame> frames, int selected)
@@ -40,20 +48,64 @@ internal sealed class FrameTimeline : Control
         e.Handled = true;
     }
 
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int index = e.X >= 0 ? e.X / CellWidth : -1;
+        if (index >= Frames.Count) index = -1;
+        if (index != _hovered)
+        {
+            _hovered = index;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hovered != -1) { _hovered = -1; Invalidate(); }
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.Clear(Color.FromArgb(30, 34, 43));
-        int first = Math.Max(0, e.ClipRectangle.Left / CellWidth), last = Math.Min(Frames.Count - 1, e.ClipRectangle.Right / CellWidth);
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.None;
+        g.PixelOffsetMode = PixelOffsetMode.None;
+        g.Clear(PixelTheme.ChromeBg);
+
+        int first = Math.Max(0, e.ClipRectangle.Left / CellWidth);
+        int last = Math.Min(Frames.Count - 1, e.ClipRectangle.Right / CellWidth);
         for (int i = first; i <= last; i++)
         {
-            var frame = Frames[i]; var grid = frame.Layers[0].Grid;
-            var cell = new Rectangle(i * CellWidth + 3, 3, CellWidth - 6, 76);
-            using var background = new SolidBrush(i == SelectedFrame ? Color.FromArgb(62, 78, 99) : Color.FromArgb(48, 53, 65));
-            using var border = new Pen(i == SelectedFrame ? Color.FromArgb(105, 210, 245) : Color.FromArgb(80, 87, 100), i == SelectedFrame ? 2 : 1);
-            e.Graphics.FillRectangle(background, cell); e.Graphics.DrawRectangle(border, cell);
-            int w = Math.Max(1, 50 * grid.Width / Math.Max(grid.Width, grid.Height));
-            int h = Math.Max(1, 50 * grid.Height / Math.Max(grid.Width, grid.Height));
+            var frame = Frames[i];
+            var grid = frame.Layers[0].Grid;
+            bool selected = i == SelectedFrame;
+            bool hovered = i == _hovered && !selected;
+
+            var cell = new Rectangle(i * CellWidth + 4, 4, CellWidth - 8, Height - 8);
+            Color cardBg = selected ? PixelTheme.AccentBg : hovered ? PixelTheme.ControlHover : PixelTheme.CardBg;
+            Color border = selected ? PixelTheme.Accent : hovered ? PixelTheme.ControlHighlight : PixelTheme.ControlBorder;
+
+            using (var background = new SolidBrush(cardBg))
+                g.FillRectangle(background, cell.X + 1, cell.Y + 1, cell.Width - 2, cell.Height - 2);
+            PixelTheme.DrawPixelFrame(g, cell, border, selected ? PixelTheme.AccentBright : null);
+
+            // 选中帧顶部 2px 霓虹青指示条
+            if (selected)
+            {
+                using var bar = new SolidBrush(PixelTheme.AccentBright);
+                g.FillRectangle(bar, cell.X + 2, cell.Y + 1, cell.Width - 4, 2);
+            }
+
+            // 缩略图嵌槽（52×52）
+            const int thumbBox = 52;
+            var slot = new Rectangle(cell.X + (cell.Width - thumbBox) / 2, cell.Y + 6, thumbBox, thumbBox);
+            using (var slotBg = new SolidBrush(PixelTheme.CanvasWell))
+                g.FillRectangle(slotBg, slot);
+
+            int w = Math.Max(1, 48 * grid.Width / Math.Max(grid.Width, grid.Height));
+            int h = Math.Max(1, 48 * grid.Height / Math.Max(grid.Width, grid.Height));
             using var image = new Bitmap(w, h);
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
             {
@@ -62,9 +114,16 @@ internal sealed class FrameTimeline : Control
                 foreach (var layer in frame.Layers) if (layer.Visible && layer.Grid.RawPixels[source] != Argb.Transparent) color = layer.Grid.RawPixels[source];
                 image.SetPixel(x, y, Color.FromArgb(color));
             }
-            e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
-            e.Graphics.DrawImageUnscaled(image, cell.X + (cell.Width - w) / 2, cell.Y + 3 + (50 - h) / 2);
-            TextRenderer.DrawText(e.Graphics, $"帧 {i + 1}", Font, new Rectangle(cell.X, cell.Y + 55, cell.Width, 18), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.DrawImageUnscaled(image, slot.X + (slot.Width - w) / 2, slot.Y + (slot.Height - h) / 2);
+
+            using (var slotBorder = new Pen(selected ? PixelTheme.AccentBright : PixelTheme.CardBorderDark))
+                g.DrawRectangle(slotBorder, slot.X, slot.Y, slot.Width - 1, slot.Height - 1);
+
+            var labelRect = new Rectangle(cell.X + 2, slot.Bottom + 2, cell.Width - 4, Math.Max(18, cell.Bottom - slot.Bottom - 3));
+            TextRenderer.DrawText(g, UiText.FrameThumbnailLabel(i + 1), Font, labelRect,
+                selected ? Color.White : PixelTheme.TextSecondary,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
 

@@ -2,6 +2,21 @@
 
 本项目遵循语义化版本；版本号由根目录 `Directory.Build.props` 集中管理，桌面程序、MCP 服务与插件清单对齐同一版本。
 
+## [Unreleased]
+
+### 新增
+- 桌面 UI 全面支持中/英双语（`UiLanguage` / `UiText` / `ui-settings.json`）：默认跟随系统语言，可通过状态栏右下角语言菜单（`中文 ▾` / `EN ▾`）免重启实时热切换并持久化，亦支持 `PIXELCANVAS_LANG` 环境变量覆盖。
+- 新增下边栏（序列帧时间轴）的隐藏/展开控制，与左/右侧栏共同构成三向内嵌像素折叠条（`PixelEdgeToggle`），镶嵌于各自面板框线内且不遮挡画布，沉浸模式（`F11`）进出时保留用户显隐状态。
+
+### 变更
+- 全面升级桌面 UI 为「暗夜像素工坊 (Pixel Atelier)」主题：新增 `PixelTheme` 与自定义像素控件库（`PixelButton`、`PixelGroupBox`、`PixelComboBox`、`PixelCheckBox`、`PixelListBox`、`PixelWorkspacePanel`、`PixelSidebarViewport`），启用 Windows 10/11 原生深色标题栏与深色菜单渲染器，统一美化主窗口、帧时间轴卡片与所有子对话框。
+- 隐藏左右两侧栏原生滚动条，改用无滚动条滚轮视口（`PixelSidebarViewport` + `SidebarWheelFilter`）保持平滑鼠标滚轮滚动并释放画布可用宽度。
+- 修正底部状态栏与动画时间轴的停靠顺序（状态栏固定于最底边），并更新 `README.md` / `README.en.md` 中英文主界面与网格细节预览图。
+
+### 修复
+- 修复 `CanvasControl.OnPaint` 放大绘制像素位图时因 `PixelOffsetMode.None` 导致像素、参考图与洋葱皮相对网格线与悬停红框向左上偏移半格的问题。
+- 修复高 DPI 缩放下状态栏“检查更新”与动画栏标签固定宽度导致文字被裁切的问题。
+
 ## [1.1.0] - 2026-12-02
 
 ### 新增
