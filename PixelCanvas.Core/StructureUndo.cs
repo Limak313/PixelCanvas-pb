@@ -21,6 +21,8 @@ public sealed class StructureUndo
         internal readonly int ActiveLayer;
         internal readonly bool[] Visible;
         internal readonly string[] Names;
+        internal readonly string? Tag;
+        internal readonly int? DurationMs;
 
         internal FrameState(AnimationFrame frame)
         {
@@ -29,6 +31,8 @@ public sealed class StructureUndo
             ActiveLayer = frame.ActiveLayer;
             Visible = Layers.Select(layer => layer.Visible).ToArray();
             Names = Layers.Select(layer => layer.Name).ToArray();
+            Tag = frame.Tag;
+            DurationMs = frame.DurationMs;
         }
     }
 
@@ -81,6 +85,8 @@ public sealed class StructureUndo
             }
             state.Frame.Layers = new List<Layer>(state.Layers);
             state.Frame.ActiveLayer = Math.Clamp(state.ActiveLayer, 0, Math.Max(0, state.Layers.Count - 1));
+            state.Frame.Tag = state.Tag;
+            state.Frame.DurationMs = state.DurationMs;
         }
         return snapshot.Frames.Select(state => state.Frame).ToArray();
     }

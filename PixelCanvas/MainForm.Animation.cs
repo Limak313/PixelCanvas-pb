@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -6,57 +7,51 @@ namespace PixelCanvas;
 public sealed partial class MainForm
 {
     private readonly System.Windows.Forms.Timer _animationTimer = new();
+    private readonly System.Windows.Forms.Timer _previewTimer = new();
+    private readonly Stopwatch _previewPlayClock = new();
     private readonly StructureUndo _structureUndo = new();
     private FrameTimeline? _timeline;
     private CheckBox? _onionCheck;
     private NumericUpDown _fpsControl = null!;
     private Button _playButton = null!;
     private Control _animationBar = null!;
-
-    private void SyncCurrentFrame()
-    {
-        if (_frames.Count == 0) return;
-        _frames[_activeFrame].Layers = _layers;
-        _frames[_activeFrame].ActiveLayer = _activeLayer;
-    }
+    private CanvasPreviewControl? _previewControl;
+    private Label? _previewInfoLabel;
+    private Button? _previewModeButton;
+    private Button? _previewPlayButton;
+    private bool _previewPlaying;
+    private int _previewPlayStartFrame;
+    private int _previewFrameIndex;
 
     private bool CanAddFrame(int layerCount)
     {
-        long pixels = _frames.Sum(f => (long)f.Layers.Count * _grid.Width * _grid.Height);
-        return _frames.Count < ProjectFile.MaxFrames && pixels + (long)layerCount * _grid.Width * _grid.Height <= ProjectFile.MaxAnimationPixels;
-    }
-
-    /// <summary>当前结构（帧与图层）的快照（先把正在编辑的图层引用同步回当前帧）。</summary>
-    private StructureUndo.Snapshot CaptureStructure()
-    {
-        SyncCurrentFrame();
-        return _structureUndo.Capture(_frames, _activeFrame);
+        long pixels = _frames.Sum(f => (long)f.Layers.Count * ActiveGrid.Width * ActiveGrid.Height);
+        return _frames.Count < ProjectFile.MaxFrames && pixels + (long)layerCount * ActiveGrid.Width * ActiveGrid.Height <= ProjectFile.MaxAnimationPixels;
     }
 
     /// <summary>记录一次结构改动之前的快照；结构改动属于新动作，所有重做同时失效。</summary>
-    private void RecordStructure() => CommitStructure(CaptureStructure());
-
-    private void CommitStructure(StructureUndo.Snapshot before)
+    private void RecordStructure()
     {
+        var before = _structureUndo.Capture(_frames, _activeFrame);
+        ClearRedoBranch();
         _structureUndo.Commit(before);
-        foreach (var frame in _frames) foreach (var layer in frame.Layers) layer.History.ClearRedo();
         UpdateUndoButtons();
     }
 
     /// <summary>把帧与图层结构恢复到快照状态，并重建画布、图层列表与时间轴绑定。</summary>
     private void RestoreStructureSnapshot(StructureUndo.Snapshot snapshot)
     {
-        var frames = _structureUndo.Restore(snapshot);
-        _frames = frames.ToList();
-        _activeFrame = Math.Clamp(snapshot.ActiveFrame, 0, _frames.Count - 1);
-        _layers = _frames[_activeFrame].Layers;
-        _activeLayer = Math.Clamp(_frames[_activeFrame].ActiveLayer, 0, _layers.Count - 1);
-        _grid = _layers[_activeLayer].Grid;
-        _canvas.Layers = _layers;
-        _canvas.Editable = !_playing && _layers[_activeLayer].Visible;
-        _canvas.SetGrid(_grid);
-        _canvas.RefreshFromData();
-        RefreshLayerList(); UpdateUndoButtons(); UpdateStatus(); RefreshAnimationControls(); SetDirty();
+        int oldWidth = ActiveGrid.Width, oldHeight = ActiveGrid.Height;
+        _frames = _structureUndo.Restore(snapshot).ToList();
+        _activeFrame = snapshot.ActiveFrame;
+        RestartPreviewClock();
+        if (ActiveGrid.Width != oldWidth || ActiveGrid.Height != oldHeight)
+            RefreshCanvasSize();
+        else
+        {
+            _timeline?.ClearThumbnails();
+            RefreshFrame();
+        }
     }
 
     private Control BuildAnimationBar()
@@ -89,6 +84,7 @@ public sealed partial class MainForm
         Add(() => UiText.FrameDuplicate, () => UiText.FrameDuplicateTip, () => AddAnimationFrame(true));
         Add(() => UiText.FrameDelete, () => UiText.FrameDeleteTip, DeleteAnimationFrame, 76);
         Add(() => UiText.FrameImport, () => UiText.FrameImportTip, ImportAnimationFrame, 78);
+        Add(() => UiText.FrameDetails, () => UiText.FrameDetailsTip, EditFrameDetails, 105);
         Add(() => UiText.FrameSpriteSheet, () => UiText.FrameSpriteSheetTip, ExportSpriteSheet, 76);
         Add(() => UiText.FrameSequence, () => UiText.FrameSequenceTip, ExportFrameSequence, 98);
         Add(() => "←", () => UiText.FrameMoveLeftTip, () => MoveAnimationFrame(_activeFrame, _activeFrame - 1), 36);
@@ -110,8 +106,9 @@ public sealed partial class MainForm
         {
             if (_updatingFrames) return;
             _fps = (int)_fpsControl.Value;
-            _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps);
+            _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps, _frames);
             if (_playing) { _playStartFrame = _activeFrame; _playClock.Restart(); }   // 播放中改帧率：从当前帧重新计时，避免按旧速率跳到远处
+            RestartPreviewClock();
             SetDirty();
         };
         bar.Controls.Add(_fpsControl);
@@ -148,7 +145,9 @@ public sealed partial class MainForm
         _timeline.UpdateFrames(_frames, _activeFrame);
         _fpsControl.Value = _fps;
         _updatingFrames = false;
+        if (_previewPlaying) _previewTimer.Interval = AnimationClock.PollIntervalMs(_fps, _frames);
         UpdateOnionSkin();
+        RefreshLivePreview();
     }
 
     private void UpdateOnionSkin()
@@ -171,36 +170,43 @@ public sealed partial class MainForm
     private void SwitchFrame(int index)
     {
         if (index < 0 || index >= _frames.Count || _canvas.InteractionInProgress) return;
-        SyncCurrentFrame();
         _activeFrame = index;
-        _layers = _frames[index].Layers;
-        _activeLayer = _frames[index].ActiveLayer;
-        _grid = _layers[_activeLayer].Grid;
-        _canvas.Layers = _layers;
-        _canvas.Editable = !_playing && _layers[_activeLayer].Visible;
-        _canvas.SetGrid(_grid);
-        RefreshLayerList(); UpdateUndoButtons(); UpdateStatus(); RefreshAnimationControls();
+        RefreshFrame();
+    }
+
+    private void RefreshFrame()
+    {
+        RefreshLayerList();
+        ActivateLayer();
+        RefreshAnimationControls();
     }
 
     private void AddAnimationFrame(bool copy)
     {
         if (_playing || _canvas.InteractionInProgress) return;
-        SyncCurrentFrame();
-        int count = copy ? _layers.Count : 1;
+        int count = copy ? ActiveLayers.Count : 1;
         if (!CanAddFrame(count)) { MessageBox.Show(this, UiText.AnimationLimitReached, UiText.AnimationFramesLabel); return; }
-        var layers = new List<Layer>();
+        AnimationFrame frame;
         if (copy)
         {
-            foreach (var source in _layers)
+            var layers = new List<Layer>(ActiveLayers.Count);
+            foreach (var source in ActiveLayers)
             {
-                var grid = new PixelGrid(_grid.Width, _grid.Height); grid.Restore(source.Grid.Snapshot());
-                var layer = new Layer(source.Name, grid, source.Visible); layer.SetHistoryBudget(_historyBudget); layers.Add(layer);
+                var grid = new PixelGrid(ActiveGrid.Width, ActiveGrid.Height);
+                grid.Restore(source.Grid.RawPixels);
+                var layer = new Layer(source.Name, grid, source.Visible);
+                layer.SetHistoryBudget(_historyBudget);
+                layers.Add(layer);
             }
+            frame = new AnimationFrame(layers, ActiveLayerIndex) { Tag = CurrentFrame.Tag, DurationMs = CurrentFrame.DurationMs };
         }
-        else { var layer = new Layer(UiText.DefaultLayerName(1), new PixelGrid(_grid.Width, _grid.Height)); layer.SetHistoryBudget(_historyBudget); layers.Add(layer); }
+        else
+        {
+            frame = CreateBlankFrame(ActiveGrid.Width, ActiveGrid.Height);
+        }
         RecordStructure();
         int next = _activeFrame + 1;
-        _frames.Insert(next, new AnimationFrame(layers, copy ? _activeLayer : 0));
+        _frames.Insert(next, frame);
         SwitchFrame(next); SetDirty();
     }
 
@@ -212,16 +218,62 @@ public sealed partial class MainForm
         DeleteCurrentAnimationFrame();
     }
 
+    private void EditFrameDetails()
+    {
+        if (_playing || _canvas.InteractionInProgress) return;
+        var frame = CurrentFrame;
+        using var dialog = new Form
+        {
+            Text = $"{UiText.FrameDetails} · {UiText.FrameThumbnailLabel(_activeFrame + 1)}", ClientSize = new Size(375, 165),
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false, MinimizeBox = false, Font = UiText.CreateUiFont(9F),
+        };
+        var tagLabel = new Label { Text = UiText.FrameTag, AutoSize = true, Location = new Point(13, 16) };
+        var tag = new TextBox { Text = frame.Tag ?? string.Empty, MaxLength = AnimationFrame.MaxTagLength, Location = new Point(145, 13), Width = 214, AccessibleName = UiText.FrameTag };
+        var useProjectRate = new PixelCheckBox { Text = UiText.FrameUseProjectRate, AutoSize = true, Location = new Point(13, 50), Checked = !frame.DurationMs.HasValue };
+        var durationLabel = new Label { Text = UiText.FrameDuration, AutoSize = true, Location = new Point(13, 85) };
+        var duration = new NumericUpDown
+        {
+            Minimum = AnimationFrame.MinDurationMs, Maximum = AnimationFrame.MaxDurationMs,
+            Value = frame.DurationMs ?? (int)Math.Round(1000.0 / _fps), Location = new Point(145, 82), Width = 120,
+            AccessibleName = UiText.FrameDuration, Enabled = !useProjectRate.Checked,
+        };
+        useProjectRate.CheckedChanged += (_, _) => duration.Enabled = !useProjectRate.Checked;
+        var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(178, 122), Size = new Size(86, 30), Tone = PixelButtonTone.Primary };
+        var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(273, 122), Size = new Size(86, 30) };
+        dialog.Controls.AddRange([tagLabel, tag, useProjectRate, durationLabel, duration, ok, cancel]);
+        dialog.AcceptButton = ok;
+        dialog.CancelButton = cancel;
+        PixelTheme.ApplyThemeTree(dialog);
+        if (dialog.ShowDialog(this) == DialogResult.OK && ReferenceEquals(frame, CurrentFrame))
+        {
+            try { SetCurrentFrameDetails(tag.Text, useProjectRate.Checked ? null : (int)duration.Value); }
+            catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, UiText.FrameDetails, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+    }
+
+    internal bool SetCurrentFrameDetails(string? tag, int? durationMs)
+    {
+        if (_playing || _canvas.InteractionInProgress) return false;
+        tag = string.IsNullOrWhiteSpace(tag) ? null : tag.Trim();
+        if (!AnimationFrame.ValidDetails(tag, durationMs)) throw new ArgumentException(UiText.FrameDetailsInvalid);
+        var frame = CurrentFrame;
+        if (frame.Tag == tag && frame.DurationMs == durationMs) return false;
+        RecordStructure();
+        frame.Tag = tag;
+        frame.DurationMs = durationMs;
+        RestartPreviewClock();
+        SetDirty();
+        return true;
+    }
+
     private void DeleteCurrentAnimationFrame()
     {
         RecordStructure();
-        foreach (var layer in _layers) layer.History.Clear();
+        foreach (var layer in ActiveLayers) layer.History.Clear();
         _frames.RemoveAt(_activeFrame);
-        int next = Math.Min(_activeFrame, _frames.Count - 1);
-        // 当前帧已删除，不能再将旧图层同步到新位置。
-        _activeFrame = next; _layers = _frames[next].Layers; _activeLayer = _frames[next].ActiveLayer;
-        _grid = _layers[_activeLayer].Grid; _canvas.Layers = _layers; _canvas.Editable = _layers[_activeLayer].Visible;
-        _canvas.SetGrid(_grid); RefreshLayerList(); UpdateUndoButtons(); UpdateStatus(); RefreshAnimationControls(); SetDirty();
+        SwitchFrame(Math.Min(_activeFrame, _frames.Count - 1));
+        SetDirty();
     }
 
     private void ImportAnimationFrame()
@@ -232,7 +284,7 @@ public sealed partial class MainForm
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            ImportAnimationFrameFromPath(dialog.FileName);
+            if (ImportAnimationFrameFromPath(dialog.FileName)) ShowAlphaNotice();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
         { MessageBox.Show(this, UiText.ImportFrameFailed(ex.Message), UiText.ImportFrameTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
@@ -244,7 +296,7 @@ public sealed partial class MainForm
         using var options = new Form
         {
             Text = UiText.ExportSpriteSheetTitle,
-            ClientSize = new Size(300, 115),
+            ClientSize = new Size(330, 148),
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterParent,
             MinimizeBox = false,
@@ -253,18 +305,23 @@ public sealed partial class MainForm
         };
         var label = new Label { Text = UiText.SpriteSheetColumnsLabel, AutoSize = true, Location = new Point(14, 20) };
         var columns = new NumericUpDown { Minimum = 1, Maximum = 64, Value = (int)Math.Ceiling(Math.Sqrt(_frames.Count)), Location = new Point(130, 16), Width = 125, AccessibleName = UiText.SpriteSheetColumnsAccessible };
-        var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(84, 66), Width = 80, Height = 30, Tone = PixelButtonTone.Primary };
-        var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(178, 66), Width = 80, Height = 30 };
-        options.Controls.AddRange(new Control[] { label, columns, ok, cancel }); options.AcceptButton = ok; options.CancelButton = cancel;
+        var metadata = new PixelCheckBox { Text = UiText.SpriteSheetMetadata, AutoSize = true, Location = new Point(14, 54) };
+        var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(140, 102), Width = 80, Height = 30, Tone = PixelButtonTone.Primary };
+        var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(234, 102), Width = 80, Height = 30 };
+        options.Controls.AddRange(new Control[] { label, columns, metadata, ok, cancel }); options.AcceptButton = ok; options.CancelButton = cancel;
         PixelTheme.ApplyThemeTree(options);
         if (options.ShowDialog(this) != DialogResult.OK) return;
         using var dialog = new SaveFileDialog { Filter = UiText.SpriteSheetFilter, InitialDirectory = OutputPaths.DirectoryPath(".png", animation: true), FileName = "sprite-sheet.png" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            SyncCurrentFrame();
+            string metadataPath = SpriteSheetExport.GetMetadataPath(dialog.FileName);
+            bool replaceMetadata = metadata.Checked && File.Exists(metadataPath);
+            if (replaceMetadata && MessageBox.Show(this, UiText.SpriteSheetMetadataOverwrite(metadataPath),
+                UiText.ExportSpriteSheetTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             int scale = _scaleCombo.SelectedIndex >= 0 ? ExportScales[_scaleCombo.SelectedIndex] : 1;
-            SpriteSheetExport.Save(dialog.FileName, _frames, (int)columns.Value, scale, overwrite: true);
+            SpriteSheetExport.Save(dialog.FileName, _frames, (int)columns.Value, scale, overwrite: true,
+                writeMetadata: metadata.Checked, fps: _fps, overwriteMetadata: replaceMetadata);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OverflowException or System.Runtime.InteropServices.ExternalException)
         { MessageBox.Show(this, UiText.SpriteSheetExportFailed(ex.Message), UiText.ExportSpriteSheetTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
@@ -276,7 +333,6 @@ public sealed partial class MainForm
         if (_playing || _canvas.InteractionInProgress) return;
         try
         {
-            SyncCurrentFrame();
             int scale = _scaleCombo.SelectedIndex >= 0 ? ExportScales[_scaleCombo.SelectedIndex] : 1;
             string baseName = Path.GetFileNameWithoutExtension(_projectPath) ?? "pixel-art";
             if (string.IsNullOrWhiteSpace(baseName)) baseName = "pixel-art";
@@ -297,19 +353,19 @@ public sealed partial class MainForm
         }
     }
 
-    private void ImportAnimationFrameFromPath(string path)
+    private bool ImportAnimationFrameFromPath(string path)
     {
         if (!Path.IsPathFullyQualified(path)) throw new ArgumentException(UiText.ImportFramePathMustBeAbsolute);
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext is not (".png" or ".jpg" or ".jpeg" or ".bmp")) throw new ArgumentException(UiText.ImportFrameUnsupportedExt);
         if (!CanAddFrame(1)) throw new InvalidOperationException(UiText.AnimationLimitReached);
         using var source = Image.FromFile(path);
-        var frame = ImageImport.FrameFromImage(source, _grid.Width, _grid.Height);
-        SyncCurrentFrame();
+        var frame = ImageImport.FrameFromImage(source, ActiveGrid.Width, ActiveGrid.Height, out bool alphaQuantized);
         frame.Layers[0].SetHistoryBudget(_historyBudget);
         RecordStructure();
         int next = _activeFrame + 1; _frames.Insert(next, frame);
         SwitchFrame(next); SetDirty();
+        return alphaQuantized;
     }
 
     /// <summary>
@@ -319,13 +375,14 @@ public sealed partial class MainForm
     internal void AdvancePlayback(long elapsedMs)
     {
         if (!_playing || elapsedMs <= 0 || _canvas.InteractionInProgress || _frames.Count <= 1) return;
-        int index = AnimationClock.FrameIndex(elapsedMs, _fps, _frames.Count, _playStartFrame);
+        int index = AnimationClock.FrameIndex(elapsedMs, _fps, _frames, _playStartFrame);
         if (index != _activeFrame) SwitchFrame(index);
     }
 
     private void ToggleAnimation()
     {
         if (_canvas.InteractionInProgress) return;
+        StopPreviewPlayback();
         _playing = !_playing;
         _playButton.Text = _playing ? UiText.FrameStop : UiText.FramePlay;
         if (_playButton is PixelButton pb) pb.Tone = _playing ? PixelButtonTone.Danger : PixelButtonTone.Success;
@@ -333,12 +390,14 @@ public sealed partial class MainForm
         if (_bottomHandle is not null) _bottomHandle.Enabled = !_playing;
         if (_timeline is not null) _timeline.Enabled = !_playing;
         UpdateOnionSkin();
-        _canvas.Editable = !_playing && _layers[_activeLayer].Visible;
+        _canvas.Editable = !_playing && ActiveLayers[ActiveLayerIndex].Visible;
+        UpdateSelectionButtons();
+        UpdateLayerButtons();
         if (_playing)
         {
             _playStartFrame = _activeFrame;
             _playClock.Restart();
-            _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps);
+            _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps, _frames);
             _animationTimer.Start();
         }
         else
@@ -346,5 +405,94 @@ public sealed partial class MainForm
             _animationTimer.Stop();
             _playClock.Reset();
         }
+        RefreshLivePreview();
+    }
+
+    private void TogglePreviewPlayback()
+    {
+        if (_playing || _frames.Count <= 1)
+        {
+            StopPreviewPlayback();
+            return;
+        }
+        if (_previewPlaying)
+        {
+            StopPreviewPlayback();
+            return;
+        }
+        _previewPlaying = true;
+        _previewPlayStartFrame = _activeFrame;
+        _previewFrameIndex = _activeFrame;
+        _previewPlayClock.Restart();
+        _previewTimer.Interval = AnimationClock.PollIntervalMs(_fps, _frames);
+        _previewTimer.Start();
+        RefreshLivePreview();
+    }
+
+    private void StopPreviewPlayback()
+    {
+        if (!_previewPlaying) return;
+        _previewPlaying = false;
+        _previewTimer.Stop();
+        _previewPlayClock.Reset();
+        _previewFrameIndex = _activeFrame;
+        RefreshLivePreview();
+    }
+
+    private void RestartPreviewClock()
+    {
+        if (!_previewPlaying) return;
+        _previewPlayStartFrame = Math.Clamp(_previewFrameIndex, 0, _frames.Count - 1);
+        _previewTimer.Interval = AnimationClock.PollIntervalMs(_fps, _frames);
+        _previewPlayClock.Restart();
+    }
+
+    internal void AdvancePreviewPlayback(long elapsedMs)
+    {
+        if (!_previewPlaying || _playing || _frames.Count <= 1 || elapsedMs <= 0) return;
+        int next = AnimationClock.FrameIndex(elapsedMs, _fps, _frames, _previewPlayStartFrame);
+        if (next != _previewFrameIndex)
+        {
+            _previewFrameIndex = next;
+            RefreshLivePreview();
+        }
+    }
+
+    private bool PreviewUsesOtherFrame => _previewPlaying && !_playing && _previewFrameIndex >= 0 &&
+        _previewFrameIndex < _frames.Count && _previewFrameIndex != _activeFrame;
+
+    private void RefreshLivePreviewPixels()
+    {
+        if (!PreviewUsesOtherFrame) _previewControl?.Invalidate();
+    }
+
+    internal void RefreshLivePreview()
+    {
+        if (_previewControl is null || _previewInfoLabel is null || _previewModeButton is null || _previewPlayButton is null) return;
+        if (_frames.Count <= 1 && _previewPlaying)
+        {
+            _previewPlaying = false;
+            _previewTimer.Stop();
+            _previewPlayClock.Reset();
+        }
+
+        if (PreviewUsesOtherFrame)
+            _previewControl.ShowFrame(_frames[_previewFrameIndex], ActiveGrid.Width, ActiveGrid.Height);
+        else
+            _previewControl.ShowLiveFrame();
+
+        string badge = _previewControl.GetScaleBadge(new Size(ActiveGrid.Width, ActiveGrid.Height));
+        if (_previewPlaying && !_playing && _frames.Count > 1)
+            _previewInfoLabel.Text = $"{badge} · {_previewFrameIndex + 1}/{_frames.Count}";
+        else
+            _previewInfoLabel.Text = $"{badge} · {ActiveGrid.Width}×{ActiveGrid.Height}";
+
+        _previewModeButton.Text = _previewControl.FitMode ? UiText.PreviewModeFit : UiText.PreviewModeOneToOne;
+        if (_previewModeButton is PixelButton modeBtn) modeBtn.Active = _previewControl.FitMode;
+
+        _previewPlayButton.Enabled = _frames.Count > 1 && !_playing;
+        _previewPlayButton.Text = _previewPlaying ? "■" : "▶";
+        if (_previewPlayButton is PixelButton playBtn)
+            playBtn.Tone = _previewPlaying ? PixelButtonTone.Danger : PixelButtonTone.Success;
     }
 }

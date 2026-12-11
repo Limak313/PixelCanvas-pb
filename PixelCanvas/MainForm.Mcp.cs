@@ -90,7 +90,7 @@ public sealed partial class MainForm
         return action switch
         {
             "info" => new { ok = true, data = FrameStatusFromMcp() },
-            "reuse_info" => new { ok = true, data = new { reusable = IsReusableCanvas(), width = _grid.Width, height = _grid.Height } },
+            "reuse_info" => new { ok = true, data = new { reusable = IsReusableCanvas(), width = ActiveGrid.Width, height = ActiveGrid.Height } },
             "select_layer" => SelectLayerFromMcp(args),
             "clear_layer" => ClearLayerFromMcp(args),
             "resize" => ResizeFromMcp(args),
@@ -98,12 +98,13 @@ public sealed partial class MainForm
             "selection_set" => SelectionSetFromMcp(args),
             "selection_copy" => SelectionCopyFromMcp(),
             "selection_paste" => SelectionPasteFromMcp(),
+            "selection_transform" => SelectionTransformFromMcp(args),
             "draw_options_get" => new { ok = true, data = DrawOptionsInfo() },
             "draw_options_set" => DrawOptionsFromMcp(args),
             "view_get" => new { ok = true, data = ViewInfo() },
             "view_set" => SetViewFromMcp(args),
-            "read" => new { ok = true, data = McpCanvas.Read(args, _layers, _activeLayer) },
-            "read_composite" => new { ok = true, data = McpCanvas.ReadComposite(args, _layers) },
+            "read" => new { ok = true, data = McpCanvas.Read(args, ActiveLayers, ActiveLayerIndex) },
+            "read_composite" => new { ok = true, data = McpCanvas.ReadComposite(args, ActiveLayers) },
             "preview" => PreviewFromMcp(args),
             "reference_info" => new { ok = true, data = _canvas.ReferenceInfo() },
             "reference_image" => new { ok = true, data = _canvas.ReferenceImage(McpCanvas.Number(args, "max_side", 512)) },
@@ -135,6 +136,9 @@ public sealed partial class MainForm
             "move_layer" => ManageLayerFromMcp(args, "move"),
             "layer_visibility" => ManageLayerFromMcp(args, "visibility"),
             "add_layer" => AddLayerFromMcp(),
+            "rename_layer" => RenameLayerFromMcp(args),
+            "duplicate_layer" => DuplicateLayerFromMcp(args),
+            "merge_layer_down" => MergeLayerDownFromMcp(args),
             "save_copy" => SaveCopyFromMcp(args),
             "export" => ExportFromMcp(args),
             "export_gif" => ExportGifFromMcp(args),
@@ -156,10 +160,12 @@ public sealed partial class MainForm
 
     private JsonObject FrameStatusFromMcp()
     {
-        var status = JsonSerializer.SerializeToNode(McpCanvas.Info(_layers, _activeLayer, _frames.Count, _activeFrame, _fps, _playing))!.AsObject();
+        var status = JsonSerializer.SerializeToNode(McpCanvas.Info(ActiveLayers, ActiveLayerIndex, _frames.Count, _activeFrame, _fps, _playing))!.AsObject();
         bool enabled = _onionCheck?.Checked == true;
         status["onionEnabled"] = enabled;
         status["onionVisible"] = enabled && !_playing && _frames.Count > 1;
+        status["frameTag"] = CurrentFrame.Tag;
+        status["frameDurationMs"] = AnimationClock.DurationUnits(CurrentFrame, _fps) / (double)_fps;
         return status;
     }
 
@@ -218,19 +224,19 @@ public sealed partial class MainForm
     {
         int maxSide = McpCanvas.Number(args, "max_side", 512);
         if (maxSide is < 1 or > 512) throw new ArgumentException("max_side 必须为 1–512。");
-        double ratio = Math.Min(1d, (double)maxSide / Math.Max(_grid.Width, _grid.Height));
-        int width = Math.Max(1, (int)Math.Round(_grid.Width * ratio)), height = Math.Max(1, (int)Math.Round(_grid.Height * ratio));
+        double ratio = Math.Min(1d, (double)maxSide / Math.Max(ActiveGrid.Width, ActiveGrid.Height));
+        int width = Math.Max(1, (int)Math.Round(ActiveGrid.Width * ratio)), height = Math.Max(1, (int)Math.Round(ActiveGrid.Height * ratio));
         using var bitmap = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var graphics = Graphics.FromImage(bitmap))
         {
             graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
             graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
             graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-            graphics.DrawImage(_canvas.NativeBitmap, new Rectangle(0, 0, width, height), new Rectangle(0, 0, _grid.Width, _grid.Height), GraphicsUnit.Pixel);
+            graphics.DrawImage(_canvas.NativeBitmap, new Rectangle(0, 0, width, height), new Rectangle(0, 0, ActiveGrid.Width, ActiveGrid.Height), GraphicsUnit.Pixel);
         }
         using var stream = new MemoryStream();
         bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
-        return new { ok = true, data = new { sourceWidth = _grid.Width, sourceHeight = _grid.Height, width, height, activeFrame = _activeFrame, imageBase64 = Convert.ToBase64String(stream.ToArray()) } };
+        return new { ok = true, data = new { sourceWidth = ActiveGrid.Width, sourceHeight = ActiveGrid.Height, width, height, activeFrame = _activeFrame, imageBase64 = Convert.ToBase64String(stream.ToArray()) } };
     }
 
     private object BatchFramesFromMcp(JsonObject args)
@@ -239,31 +245,30 @@ public sealed partial class MainForm
         if (_frames.Count + specs.Count > ProjectFile.MaxFrames) throw new ArgumentException($"动画最多支持 {ProjectFile.MaxFrames} 帧。");
         int fps = McpCanvas.Number(args, "fps", _fps);
         if (fps is < 1 or > ProjectFile.MaxFps) throw new ArgumentException($"帧率必须为 1–{ProjectFile.MaxFps}。");
-        long total = _frames.Sum(f => (long)f.Layers.Count * _grid.Width * _grid.Height);
+        long total = _frames.Sum(f => (long)f.Layers.Count * ActiveGrid.Width * ActiveGrid.Height);
         int operationCount = 0, pixelCount = 0;
         var staged = new List<AnimationFrame>();
-        IReadOnlyList<Layer> previous = _layers;
-        int previousActive = _activeLayer;
+        AnimationFrame previous = CurrentFrame;
         for (int i = 0; i < specs.Count; i++)
         {
             try
             {
                 var spec = specs[i] as JsonObject ?? throw new ArgumentException("帧必须是对象。");
                 bool copy = spec["copy"]?.GetValue<bool>() ?? false;
-                int layerCount = copy ? previous.Count : 1;
-                total += (long)layerCount * _grid.Width * _grid.Height;
+                int layerCount = copy ? previous.Layers.Count : 1;
+                total += (long)layerCount * ActiveGrid.Width * ActiveGrid.Height;
                 if (total > ProjectFile.MaxAnimationPixels) throw new ArgumentException("动画帧总像素超过上限。");
                 var layers = new List<Layer>();
                 if (copy)
                 {
-                    foreach (var source in previous)
+                    foreach (var source in previous.Layers)
                     {
-                        var grid = new PixelGrid(_grid.Width, _grid.Height); grid.Restore(source.Grid.Snapshot());
+                        var grid = new PixelGrid(ActiveGrid.Width, ActiveGrid.Height); grid.Restore(source.Grid.Snapshot());
                         layers.Add(new Layer(source.Name, grid, source.Visible));
                     }
                 }
-                else layers.Add(new Layer("图层 1", new PixelGrid(_grid.Width, _grid.Height)));
-                int active = copy ? previousActive : 0;
+                else layers.Add(new Layer("图层 1", new PixelGrid(ActiveGrid.Width, ActiveGrid.Height)));
+                int active = copy ? previous.ActiveLayer : 0;
                 if (spec["operations"] is JsonArray operations && operations.Count > 0)
                 {
                     operationCount += operations.Count;
@@ -272,13 +277,13 @@ public sealed partial class MainForm
                     McpCanvas.Batch(new JsonObject { ["operations"] = operations.DeepClone() }, layers, active);
                 }
                 else if (spec["operations"] is not null && spec["operations"] is not JsonArray) throw new ArgumentException("operations 必须是数组。");
-                staged.Add(new AnimationFrame(layers, active)); previous = layers; previousActive = active;
+                previous = new AnimationFrame(layers, active) { Tag = copy ? previous.Tag : null, DurationMs = copy ? previous.DurationMs : null };
+                staged.Add(previous);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
             { throw new ArgumentException($"第 {i + 1} 帧失败：{ex.Message}", ex); }
         }
         foreach (var frame in staged) foreach (var layer in frame.Layers) layer.SetHistoryBudget(_historyBudget);
-        SyncCurrentFrame();
         RecordStructure();
         int start = _frames.Count; _frames.AddRange(staged);
         SwitchFrame(_frames.Count - 1);
@@ -290,7 +295,7 @@ public sealed partial class MainForm
     private object AddFrameFromMcp(JsonObject args)
     {
         bool copy = args["copy"]?.GetValue<bool>() ?? false;
-        if (!CanAddFrame(copy ? _layers.Count : 1)) throw new InvalidOperationException("已达到动画帧或总像素上限。");
+        if (!CanAddFrame(copy ? ActiveLayers.Count : 1)) throw new InvalidOperationException("已达到动画帧或总像素上限。");
         AddAnimationFrame(copy);
         return new { ok = true, data = FrameStatusFromMcp() };
     }
@@ -313,8 +318,10 @@ public sealed partial class MainForm
 
     private object ImportFrameFromMcp(JsonObject args)
     {
-        ImportAnimationFrameFromPath(McpCanvas.Text(args, "path"));
-        return new { ok = true, data = FrameStatusFromMcp() };
+        bool alphaQuantized = ImportAnimationFrameFromPath(McpCanvas.Text(args, "path"));
+        var data = FrameStatusFromMcp();
+        data["alphaQuantized"] = alphaQuantized;
+        return new { ok = true, data };
     }
 
     private object PlaybackFromMcp(JsonObject args)
@@ -333,67 +340,54 @@ public sealed partial class MainForm
         if (args["layer"] is null)
         {
             bool changed = StepHistory(redo);
-            return new { ok = true, data = new { changed, layer = _activeLayer, scope = "auto" } };
+            return new { ok = true, data = new { changed, layer = ActiveLayerIndex, scope = "auto" } };
         }
-        int index = McpCanvas.LayerIndex(args, _layers, _activeLayer);
-        var layer = _layers[index];
-        var history = layer.History;
-        if (redo ? !history.CanRedo : !history.CanUndo) return new { ok = true, data = new { changed = false, layer = index } };
-        int[] current = layer.Grid.Snapshot();
-        layer.Grid.Restore(redo ? history.Redo(current) : history.Undo(current));
-        _canvas.RefreshFromData();
-        UpdateUndoButtons();
-        SetDirty();
-        return new { ok = true, data = new { changed = true, layer = index } };
+        int index = McpCanvas.LayerIndex(args, ActiveLayers, ActiveLayerIndex);
+        return new { ok = true, data = new { changed = StepPixelHistory(ActiveLayers[index], redo), layer = index } };
     }
 
     private object ShapeFromMcp(JsonObject args)
     {
-        int layer = McpCanvas.LayerIndex(args, _layers, _activeLayer);
-        bool changed = McpCanvas.Shape(args, _layers, _activeLayer, before => _layers[layer].History.Commit(before));
-        if (changed) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
+        int layer = McpCanvas.LayerIndex(args, ActiveLayers, ActiveLayerIndex);
+        bool changed = McpCanvas.Shape(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+        if (changed) RefreshAfterPixelChange();
         return new { ok = true, data = new { changed, layer } };
     }
 
     private object FillFromMcp(JsonObject args, bool gradient)
     {
-        int layer = McpCanvas.LayerIndex(args, _layers, _activeLayer);
-        bool changed = McpCanvas.Fill(args, _layers, _activeLayer, gradient, before => _layers[layer].History.Commit(before));
-        if (changed) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
+        int layer = McpCanvas.LayerIndex(args, ActiveLayers, ActiveLayerIndex);
+        bool changed = McpCanvas.Fill(args, ActiveLayers, ActiveLayerIndex, gradient, CommitPixelChange);
+        if (changed) RefreshAfterPixelChange();
         return new { ok = true, data = new { changed, layer } };
     }
 
     private object TransferFromMcp(JsonObject args, bool move)
     {
-        int layer = McpCanvas.LayerIndex(args, _layers, _activeLayer);
-        bool changed = McpCanvas.TransferRegion(args, _layers, _activeLayer, move, before => _layers[layer].History.Commit(before));
-        if (changed) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
+        int layer = McpCanvas.LayerIndex(args, ActiveLayers, ActiveLayerIndex);
+        bool changed = McpCanvas.TransferRegion(args, ActiveLayers, ActiveLayerIndex, move, CommitPixelChange);
+        if (changed) RefreshAfterPixelChange();
         return new { ok = true, data = new { changed, layer } };
     }
 
     private object ManageLayerFromMcp(JsonObject args, string action)
     {
-        var before = CaptureStructure();
-        var (active, changed) = McpCanvas.ManageLayer(args, _layers, _activeLayer, action);
-        _activeLayer = active;
-        if (changed) CommitStructure(before);
-        if (changed) { RefreshLayerList(); ActivateLayer(); SetDirty(); }
-        return new { ok = true, data = new { changed, canvas = McpCanvas.Info(_layers, _activeLayer, _frames.Count, _activeFrame, _fps, _playing) } };
+        var (active, changed) = McpCanvas.ManageLayer(args, ActiveLayers, ActiveLayerIndex, action, RecordStructure);
+        ActiveLayerIndex = active;
+        if (changed) RefreshAfterLayerChange();
+        return new { ok = true, data = new { changed, canvas = McpCanvas.Info(ActiveLayers, ActiveLayerIndex, _frames.Count, _activeFrame, _fps, _playing) } };
     }
 
     private object AddLayerFromMcp()
     {
-        if (_layers.Count >= 32) throw new InvalidOperationException("最多支持 32 个图层。");
-        if (_frames.Count > 1 && _frames.Sum(f => (long)f.Layers.Count * _grid.Width * _grid.Height) + (long)_grid.Width * _grid.Height > ProjectFile.MaxAnimationPixels) throw new InvalidOperationException("动画帧总像素已达上限。");
-        AddLayer();
-        return new { ok = true, data = McpCanvas.Info(_layers, _activeLayer, _frames.Count, _activeFrame, _fps, _playing) };
+        InsertBlankLayer();
+        return new { ok = true, data = McpCanvas.Info(ActiveLayers, ActiveLayerIndex, _frames.Count, _activeFrame, _fps, _playing) };
     }
 
     private object SaveCopyFromMcp(JsonObject args)
     {
         string path = McpCanvas.NewPath(args, "path", ".pxproj", _projectPath, _frames.Count > 1);
-        SyncCurrentFrame();
-        ProjectFile.Save(path, _layers, _activeLayer, _palette, overwrite: false, frames: _frames, activeFrame: _activeFrame, framesPerSecond: _fps);
+        WriteDocument(path, overwrite: false);
         return new { ok = true, data = new { path } };
     }
 
@@ -408,12 +402,11 @@ public sealed partial class MainForm
     {
         if (_dirty) throw new InvalidOperationException("当前画布有未保存的修改，请先保存或另开窗口。");
         string path = ProjectPathFromMcp(McpCanvas.Text(args, "path"));
-        byte[]? before = Fingerprint(path);
-        var project = ProjectFile.TryLoad(path, out string error) ?? throw new ArgumentException("无法读取工程：" + error);
-        byte[]? after = Fingerprint(path);
-        if (before is null || !SameFingerprint(before, after)) throw new IOException("工程在读取时发生变化，请重试。");
-        ApplyLoadedProject(project, path, after!);
-        return new { ok = true, data = new { path, canvas = McpCanvas.Info(_layers, _activeLayer, _frames.Count, _activeFrame, _fps, _playing) } };
+        (ProjectFile.LoadResult Project, byte[] Fingerprint) loaded;
+        try { loaded = ReadProjectChecked(path); }
+        catch (InvalidDataException ex) { throw new ArgumentException("无法读取工程：" + ex.Message, ex); }
+        ApplyLoadedProject(loaded.Project, path, loaded.Fingerprint);
+        return new { ok = true, data = new { path, canvas = McpCanvas.Info(ActiveLayers, ActiveLayerIndex, _frames.Count, _activeFrame, _fps, _playing) } };
     }
 
     private object SaveProjectFromMcp(JsonObject args)
@@ -422,25 +415,20 @@ public sealed partial class MainForm
         if (_projectPath is not null && requested is not null && !string.Equals(Path.GetFullPath(_projectPath), requested, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("当前工程已有路径；另存请使用 canvas_save_copy。");
         string path = _projectPath is null ? McpCanvas.NewPath(args, "path", ".pxproj", animation: _frames.Count > 1) : ProjectPathFromMcp(_projectPath);
-        WriteProjectChecked(path, _projectPath is null ? null : _projectFingerprint);
-        _projectPath = path;
-        _dirty = false;
-        DeleteOwnRecovery();
-        UpdateTitle();
+        SaveBoundProject(path, _projectPath is null ? null : _projectFingerprint);
         return new { ok = true, data = new { path } };
     }
 
     private object ExportFromMcp(JsonObject args)
     {
         string path = McpCanvas.NewPath(args, "path", ".png");
-        McpCanvas.ExportPng(path, _layers, McpCanvas.Number(args, "scale", 1));
+        McpCanvas.ExportPng(path, ActiveLayers, McpCanvas.Number(args, "scale", 1));
         return new { ok = true, data = new { path } };
     }
 
     private object ExportGifFromMcp(JsonObject args)
     {
         string path = McpCanvas.NewPath(args, "path", ".gif", animation: true);
-        SyncCurrentFrame();
         var palette = GifPaletteFromMcp(args, _palette);
         GifExport.Save(path, _frames, _fps, McpCanvas.Number(args, "scale", 1), palette: palette);
         return new { ok = true, data = new { path, frameCount = _frames.Count, fps = _fps, loop = true, palette = palette is null ? "auto" : "custom", paletteColors = palette?.Length ?? 0 } };
@@ -460,16 +448,16 @@ public sealed partial class MainForm
     private object ExportSpriteSheetFromMcp(JsonObject args)
     {
         string path = McpCanvas.NewPath(args, "path", ".png", animation: true);
-        SyncCurrentFrame();
         int columns = McpCanvas.Number(args, "columns", (int)Math.Ceiling(Math.Sqrt(_frames.Count)));
-        var layout = SpriteSheetExport.Save(path, _frames, columns, McpCanvas.Number(args, "scale", 1));
-        return new { ok = true, data = new { path, layout = layout.ToData(), order = "row-major" } };
+        bool metadata = args["metadata"]?.GetValue<bool>() == true;
+        var layout = SpriteSheetExport.Save(path, _frames, columns, McpCanvas.Number(args, "scale", 1), writeMetadata: metadata, fps: _fps);
+        return new { ok = true, data = new { path, layout = layout.ToData(), order = "row-major", metadataPath = layout.MetadataPath } };
     }
 
     private object ExportSvgFromMcp(JsonObject args)
     {
         string path = McpCanvas.NewPath(args, "path", ".svg");
-        int rectangles = McpCanvas.ExportSvg(path, _layers);
+        int rectangles = McpCanvas.ExportSvg(path, ActiveLayers);
         return new { ok = true, data = new { path, format = "svg", frame = _activeFrame, rectangles, vector = true } };
     }
 
@@ -480,16 +468,15 @@ public sealed partial class MainForm
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
             throw new IOException("输出目录已存在且不为空，请换一个新目录。");
         string baseName = args["base_name"] is null ? "frame" : McpCanvas.Text(args, "base_name");
-        SyncCurrentFrame();
         var result = FrameSequenceExport.Save(directory, baseName, _frames, McpCanvas.Number(args, "scale", 1));
         return new { ok = true, data = result.ToData() };
     }
 
-    private static object PresetData(ExportPreset p) => new { name = p.Name, format = p.Format, scale = p.Scale, fps = p.Fps, columns = p.Columns, directory = p.Directory };
+    private static object PresetData(ExportPreset p) => new { name = p.Name, format = p.Format, scale = p.Scale, fps = p.Fps, columns = p.Columns, directory = p.Directory, metadata = p.Metadata };
     private object PutPresetFromMcp(JsonObject args)
     {
         string directory = args["directory"] is null ? "" : args["directory"]!.GetValue<string>();
-        var preset = new ExportPreset(McpCanvas.Text(args, "name"), McpCanvas.Text(args, "format"), McpCanvas.Number(args, "scale", 1), McpCanvas.Number(args, "fps", 8), McpCanvas.Number(args, "columns", 1), directory);
+        var preset = new ExportPreset(McpCanvas.Text(args, "name"), McpCanvas.Text(args, "format"), McpCanvas.Number(args, "scale", 1), McpCanvas.Number(args, "fps", 8), McpCanvas.Number(args, "columns", 1), directory, args["metadata"]?.GetValue<bool>() == true);
         bool overwrite = args["overwrite"]?.GetValue<bool>() ?? false;
         ExportPresets.Put(preset, overwrite);
         return new { ok = true, data = PresetData(preset) };
@@ -511,15 +498,15 @@ public sealed partial class MainForm
 
     private object BatchPaintFromMcp(JsonObject args)
     {
-        int[] changedLayers = McpCanvas.Batch(args, _layers, _activeLayer);
-        if (changedLayers.Length > 0) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
+        int[] changedLayers = McpCanvas.Batch(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+        if (changedLayers.Length > 0) RefreshAfterPixelChange();
         return new { ok = true, data = new { changed = changedLayers.Length > 0, changedLayers, operationCount = ((JsonArray)args["operations"]!).Count, undo = "每个受影响的图层各一步" } };
     }
 
     private object ReplaceColorFromMcp(JsonObject args)
     {
-        var (layer, count) = McpCanvas.ReplaceColor(args, _layers, _activeLayer);
-        if (count > 0) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
+        var (layer, count) = McpCanvas.ReplaceColor(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+        if (count > 0) RefreshAfterPixelChange();
         return new { ok = true, data = new { layer, replaced = count } };
     }
 
@@ -533,42 +520,43 @@ public sealed partial class MainForm
     private object LoadPaletteFromMcp(JsonObject args)
     {
         string path = McpCanvas.Text(args, "path");
-        if (!Path.IsPathFullyQualified(path) || !string.Equals(Path.GetExtension(path), ".pxpal", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("path 必须是 .pxpal 文件的绝对路径。");
+        if (!Path.IsPathFullyQualified(path) || !PaletteFile.IsSupportedExtension(path))
+            throw new ArgumentException("path 必须是 .pxpal、.hex 或 .gpl 文件的绝对路径。");
         ApplyPalette(PaletteFile.Load(path));
         return new { ok = true, data = new { path, colors = _palette.Select(c => "#" + c).ToArray() } };
     }
 
     private object SavePaletteFromMcp(JsonObject args)
     {
-        string path = McpCanvas.NewPath(args, "path", ".pxpal");
+        string path = McpCanvas.NewPalettePath(args, "path");
         PaletteFile.Save(path, _palette);
         return new { ok = true, data = new { path, count = _palette.Count } };
     }
 
-    private bool IsReusableCanvas() => !_dirty && _projectPath is null && _frames.Count == 1 && _layers.Count == 1 && !_playing && !_canvas.InteractionInProgress && !_layers[0].Grid.RawPixels.Any(pixel => pixel != Argb.Transparent);
+    private bool IsReusableCanvas() => !_dirty && _projectPath is null && _frames.Count == 1 && ActiveLayers.Count == 1 && !_playing && !_canvas.InteractionInProgress && !ActiveLayers[0].Grid.RawPixels.Any(pixel => pixel != Argb.Transparent);
 
     private object CreateArtworkFromMcp(JsonObject args)
     {
-        if (!IsReusableCanvas() || _grid.Width != McpCanvas.Number(args, "width", 32) || _grid.Height != McpCanvas.Number(args, "height", 32))
+        if (!IsReusableCanvas() || ActiveGrid.Width != McpCanvas.Number(args, "width", 32) || ActiveGrid.Height != McpCanvas.Number(args, "height", 32))
             throw new InvalidOperationException("画布不再是新建的空白画布，已停止操作以保护现有内容。 ");
         if (args["layers"] is not JsonArray names || names.Count is < 1 or > 32) throw new ArgumentException("图层数量不合法。");
         var layerNames = names.Select(node => node is JsonValue v && v.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) && text.Length <= 100 ? text : throw new ArgumentException("图层名称不合法。 ")).ToArray();
         string stage = "opened";
         try
         {
-            _layers[0].Name = layerNames[0];
-            for (int i = 1; i < layerNames.Length; i++) { AddLayer(); _layers[_activeLayer].Name = layerNames[i]; }
+            ActiveLayers[0].Name = layerNames[0];
+            for (int i = 1; i < layerNames.Length; i++) { InsertBlankLayer(); ActiveLayer.Name = layerNames[i]; }
             RefreshLayerList(); SetDirty();
             stage = "layers_created";
-            int[] changed = McpCanvas.Batch(args, _layers, _activeLayer);
-            if (changed.Length > 0) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
+            int[] changed = McpCanvas.Batch(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+            if (changed.Length > 0) RefreshAfterPixelChange();
             stage = "painted";
             SaveProjectFromMcp(new JsonObject { ["path"] = McpCanvas.Text(args, "project_path") });
-            return new { ok = true, data = new { success = true, completedStage = "saved", projectPath = _projectPath, changedLayers = changed, canvas = McpCanvas.Info(_layers, _activeLayer, _frames.Count, _activeFrame, _fps, _playing) } };
+            return new { ok = true, data = new { success = true, completedStage = "saved", projectPath = _projectPath, changedLayers = changed, canvas = McpCanvas.Info(ActiveLayers, ActiveLayerIndex, _frames.Count, _activeFrame, _fps, _playing) } };
         }
         catch (Exception ex)
         {
-            return new { ok = true, data = new { success = false, completedStage = stage, error = ex.Message, projectPath = _projectPath, canvas = McpCanvas.Info(_layers, _activeLayer, _frames.Count, _activeFrame, _fps, _playing) } };
+            return new { ok = true, data = new { success = false, completedStage = stage, error = ex.Message, projectPath = _projectPath, canvas = McpCanvas.Info(ActiveLayers, ActiveLayerIndex, _frames.Count, _activeFrame, _fps, _playing) } };
         }
     }
 
@@ -576,14 +564,14 @@ public sealed partial class MainForm
     {
         string png = McpCanvas.NewPath(args, "png_path", ".png");
         int scale = McpCanvas.Number(args, "scale", 1);
-        if (scale is < 1 or > 16 || (long)_grid.Width * _grid.Height * scale * scale > 16_777_216)
+        if (scale is < 1 or > 16 || (long)ActiveGrid.Width * ActiveGrid.Height * scale * scale > 16_777_216)
             throw new ArgumentException("放大倍数必须为 1–16，导出图片不能超过 16777216 像素。");
         var saveArgs = new JsonObject();
         if (args["project_path"] is not null) saveArgs["path"] = args["project_path"]!.DeepClone();
         SaveProjectFromMcp(saveArgs);
         try
         {
-            McpCanvas.ExportPng(png, _layers, scale);
+            McpCanvas.ExportPng(png, ActiveLayers, scale);
             return new { ok = true, data = new { projectSaved = true, projectPath = _projectPath, pngExported = true, pngPath = png, frame = _activeFrame } };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.ExternalException)
@@ -594,14 +582,9 @@ public sealed partial class MainForm
 
     private object PaintFromMcp(JsonObject args)
     {
-        int layer = McpCanvas.LayerIndex(args, _layers, _activeLayer);
-        bool changed = McpCanvas.Paint(args, _layers, _activeLayer, before => _layers[layer].History.Commit(before));
-        if (changed)
-        {
-            _canvas.RefreshFromData();
-            UpdateUndoButtons();
-            SetDirty();
-        }
+        int layer = McpCanvas.LayerIndex(args, ActiveLayers, ActiveLayerIndex);
+        bool changed = McpCanvas.Paint(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+        if (changed) RefreshAfterPixelChange();
         return new { ok = true, data = new { changed, layer } };
     }
 

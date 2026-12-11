@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 
 namespace PixelCanvas;
 
@@ -64,46 +63,5 @@ internal static class UiLanguageResolver
             UiLanguagePreference.En => UiLanguage.En,
             _ => FromCulture(systemCulture),
         };
-    }
-}
-
-/// <summary>桌面 UI 偏好设置（当前包含界面语言）。</summary>
-internal sealed record UiPreferences(UiLanguagePreference Language = UiLanguagePreference.Auto);
-
-/// <summary>桌面 UI 偏好的轻量原子持久化（ui-settings.json）。</summary>
-internal static class UiPreferencesFile
-{
-    internal static string FilePath(string root) => Path.Combine(root, "ui-settings.json");
-
-    internal static UiPreferences Load(string root)
-    {
-        string path = FilePath(root);
-        try
-        {
-            if (!File.Exists(path)) return new UiPreferences();
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length > 64 * 1024) return new UiPreferences();
-            using var document = JsonDocument.Parse(stream);
-            var rootNode = document.RootElement;
-            if (rootNode.ValueKind != JsonValueKind.Object) return new UiPreferences();
-            string? raw = rootNode.TryGetProperty("language", out var langNode) && langNode.ValueKind == JsonValueKind.String
-                ? langNode.GetString()
-                : null;
-            return new UiPreferences(UiLanguageResolver.ParsePreference(raw));
-        }
-        catch (IOException) { return new UiPreferences(); }
-        catch (JsonException) { return new UiPreferences(); }
-        catch (UnauthorizedAccessException) { return new UiPreferences(); }
-    }
-
-    internal static void Save(string root, UiPreferences preferences)
-    {
-        Directory.CreateDirectory(root);
-        AtomicFile.WriteText(FilePath(root), JsonSerializer.Serialize(new
-        {
-            format = "pixelcanvas-ui-settings",
-            version = 1,
-            language = UiLanguageResolver.FormatPreference(preferences.Language),
-        }));
     }
 }

@@ -43,6 +43,24 @@ public class ProjectFileTests
     }
 
     [Fact]
+    public void SaveLoad_SingleFramePreservesTagAndDurationAtDefaultFps()
+    {
+        using var dir = new TempDir();
+        string path = dir.File("tagged.pxproj");
+        var frame = new AnimationFrame([new Layer("Layer", GridWith(0, 0, 0x123456))]) { Tag = "起步", DurationMs = 250 };
+        ProjectFile.Save(path, frame.Layers, 0, ["123456"], frames: [frame]);
+
+        var loaded = Assert.IsType<ProjectFile.LoadResult>(ProjectFile.TryLoad(path, out _));
+        var actual = Assert.Single(loaded.Frames);
+        Assert.Equal("起步", actual.Tag);
+        Assert.Equal(250, actual.DurationMs);
+        Assert.Equal(8, loaded.FramesPerSecond);
+        var resized = Assert.Single(CanvasResize.ResizeFrames(loaded.Frames, 8, 8, CanvasAnchor.TopLeft));
+        Assert.Equal(actual.Tag, resized.Tag);
+        Assert.Equal(actual.DurationMs, resized.DurationMs);
+    }
+
+    [Fact]
     public void SaveLoad_Animation_PreservesFramesActiveFrameFps()
     {
         using var dir = new TempDir();

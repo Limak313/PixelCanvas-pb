@@ -6,7 +6,7 @@ namespace PixelCanvas;
 /// <summary>
 /// 撤销历史的磁盘副本：跟随自动恢复副本一起写入，进程异常退出后恢复作品时把像素撤销栈一并接回。
 /// 只持久化图层像素历史；帧 / 图层结构快照不落盘 —— 它们可能引用已删除的图层，体积也不可控。
-/// 文件为 gzip 压缩的 RLE 行编码；恢复时若与工程对不上（尺寸、帧数、图层数）就整份丢弃，不影响载入。
+/// 文件为 gzip 压缩的 RLE 行编码；恢复时要求与工程代次及结构匹配。
 /// </summary>
 internal static class UndoJournal
 {
@@ -18,27 +18,39 @@ internal static class UndoJournal
 
     internal const long MaxFileBytes = 128L * 1024 * 1024;
     private const string Magic = "PCUJ";
-    private const byte FormatVersion = 1;
+    private const byte FormatVersion = 2;
 
-    internal static void Save(string path, IReadOnlyList<AnimationFrame> frames)
+    internal sealed record LayerStacks((int[] Pixels, long Seq)[] Undo, (int[] Pixels, long Seq)[] Redo);
+
+    // Entry pixel arrays are immutable history snapshots. Copy stack membership on the UI thread.
+    internal static LayerStacks[][] Capture(IReadOnlyList<AnimationFrame> frames) => frames.Select(frame => frame.Layers.Select(layer =>
+        new LayerStacks(layer.History.UndoEntries().TakeLast(MaxUndoEntries).ToArray(), layer.History.RedoEntries().TakeLast(MaxRedoEntries).ToArray())).ToArray()).ToArray();
+
+    internal static void Save(string path, IReadOnlyList<AnimationFrame> frames, Guid? generation = null)
     {
         var grid = frames[0].Layers[0].Grid;
+        Save(path, Capture(frames), grid.Width, grid.Height, generation);
+    }
+
+    internal static void Save(string path, LayerStacks[][] frames, int width, int height, Guid? generation)
+    {
         AtomicFile.Write(path, stream =>
         {
             using var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: true);
             using var writer = new BinaryWriter(gzip, Encoding.UTF8, leaveOpen: true);
             writer.Write(Encoding.ASCII.GetBytes(Magic));
-            writer.Write(FormatVersion);
-            writer.Write(grid.Width);
-            writer.Write(grid.Height);
-            writer.Write(frames.Count);
+            writer.Write(generation.HasValue ? FormatVersion : (byte)1);
+            if (generation is { } id) writer.Write(id.ToByteArray());
+            writer.Write(width);
+            writer.Write(height);
+            writer.Write(frames.Length);
             foreach (var frame in frames)
             {
-                writer.Write(frame.Layers.Count);
-                foreach (var layer in frame.Layers)
+                writer.Write(frame.Length);
+                foreach (var layer in frame)
                 {
-                    WriteStack(writer, layer.History.UndoEntries(), MaxUndoEntries, grid.Width, grid.Height);
-                    WriteStack(writer, layer.History.RedoEntries(), MaxRedoEntries, grid.Width, grid.Height);
+                    WriteStack(writer, layer.Undo, width, height);
+                    WriteStack(writer, layer.Redo, width, height);
                 }
             }
         }, overwrite: true, flushToDisk: false);
@@ -47,7 +59,7 @@ internal static class UndoJournal
     /// <summary>
     /// 尝试把撤销栈套用到给定文档；结构与文档不匹配、文件损坏或读取失败时返回 false 且不修改任何图层。
     /// </summary>
-    internal static bool TryLoad(string path, IReadOnlyList<AnimationFrame> frames, out int restoredSteps)
+    internal static bool TryLoad(string path, IReadOnlyList<AnimationFrame> frames, out int restoredSteps, Guid? generation = null)
     {
         restoredSteps = 0;
         try
@@ -62,7 +74,13 @@ internal static class UndoJournal
                 if (file.Length > MaxFileBytes) return false;
                 using var gzip = new GZipStream(file, CompressionMode.Decompress);
                 using var reader = new BinaryReader(gzip, Encoding.UTF8);
-                if (Encoding.ASCII.GetString(reader.ReadBytes(Magic.Length)) != Magic || reader.ReadByte() != FormatVersion) return false;
+                if (Encoding.ASCII.GetString(reader.ReadBytes(Magic.Length)) != Magic) return false;
+                byte version = reader.ReadByte();
+                if (generation is { } id)
+                {
+                    if (version != FormatVersion || !reader.ReadBytes(16).AsSpan().SequenceEqual(id.ToByteArray())) return false;
+                }
+                else if (version != 1) return false;
                 int width = reader.ReadInt32(), height = reader.ReadInt32(), frameCount = reader.ReadInt32();
                 if (width != grid.Width || height != grid.Height || frameCount != frames.Count) return false;
                 foreach (var frame in frames)
@@ -95,14 +113,13 @@ internal static class UndoJournal
         }
     }
 
-    private static void WriteStack(BinaryWriter writer, (int[] Pixels, long Seq)[] entries, int max, int width, int height)
+    private static void WriteStack(BinaryWriter writer, (int[] Pixels, long Seq)[] entries, int width, int height)
     {
-        int count = Math.Min(entries.Length, max);
-        writer.Write(count);
-        for (int i = entries.Length - count; i < entries.Length; i++)
+        writer.Write(entries.Length);
+        foreach (var entry in entries)
         {
-            writer.Write(entries[i].Seq);
-            foreach (string row in ProjectFile.EncodeRows(entries[i].Pixels, width, height)) writer.Write(row);
+            writer.Write(entry.Seq);
+            foreach (string row in ProjectFile.EncodeRows(entry.Pixels, width, height)) writer.Write(row);
         }
     }
 

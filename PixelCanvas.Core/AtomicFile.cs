@@ -28,9 +28,15 @@ internal static class AtomicFile
         }
         catch
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            TryDelete(tmp);
             throw;
         }
+    }
+
+    internal static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     internal static void WriteText(string path, string text, bool overwrite = true) =>

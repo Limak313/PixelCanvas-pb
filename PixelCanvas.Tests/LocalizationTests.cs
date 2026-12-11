@@ -35,6 +35,17 @@ public class LocalizationTests
                 Assert.DoesNotMatch(CjkRegex, UiText.ToolTipText(tool));
             }
 
+            foreach (CanvasAnchor anchor in Enum.GetValues<CanvasAnchor>())
+                Assert.DoesNotMatch(CjkRegex, UiText.ResizeCanvasAnchorName(anchor));
+
+            Assert.DoesNotMatch(CjkRegex, UiText.RecentProjectMissing(@"C:\art\hero.pxproj"));
+            Assert.DoesNotMatch(CjkRegex, UiText.StatusSelection(8, 6, 1, 2));
+            Assert.DoesNotMatch(CjkRegex, UiText.ShapeFilled);
+            Assert.DoesNotMatch(CjkRegex, UiText.GroupPreview);
+            Assert.DoesNotMatch(CjkRegex, UiText.PreviewModeFit);
+            Assert.DoesNotMatch(CjkRegex, UiText.PaletteOpenFilter);
+            Assert.DoesNotMatch(CjkRegex, UiText.PaletteSaveFilter);
+
             foreach (var label in UiText.PresetsFormLabels()) Assert.DoesNotMatch(CjkRegex, label);
             foreach (var (keys, action) in UiText.ShortcutsModeItems()
                          .Concat(UiText.ShortcutsToolItems())
@@ -97,6 +108,18 @@ public class LocalizationTests
                 Assert.Equal("EN ▾", UiTestSupport.Field<LinkLabel>(form, "_languageLink").Text);
                 AssertStatusBarLabelsFitText(form);
                 AssertNoUnexpectedChineseControls(form);
+
+                // 最近工程菜单（空状态 & 有工程状态）在中英文下均应正确本地化
+                form.RebuildRecentProjectsMenu();
+                var recentMenu = UiTestSupport.Field<ContextMenuStrip>(form, "_recentMenu");
+                Assert.Single(recentMenu.Items);
+                Assert.DoesNotMatch(CjkRegex, recentMenu.Items[0].Text!);
+
+                form.RecordRecentProject(@"C:\art\hero.pxproj");
+                form.RebuildRecentProjectsMenu();
+                Assert.Equal(3, recentMenu.Items.Count);
+                Assert.DoesNotMatch(CjkRegex, recentMenu.Items[0].Text!);
+                Assert.DoesNotMatch(CjkRegex, recentMenu.Items[2].Text!);
             }
             finally
             {

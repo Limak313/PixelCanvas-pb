@@ -13,6 +13,8 @@ internal sealed class FrameTimeline : Control
     internal int SelectedFrame { get; set; }
     internal event Action<int>? FrameSelected;
     internal event Action<int, int>? FrameMoved;
+    private readonly Dictionary<AnimationFrame, Bitmap> _thumbnails = new();
+    private AnimationFrame[] _frameOrder = [];
     private int _pressed = -1;
     private int _hovered = -1;
     private Point _down;
@@ -32,10 +34,68 @@ internal sealed class FrameTimeline : Control
 
     internal void UpdateFrames(IReadOnlyList<AnimationFrame> frames, int selected)
     {
-        Frames = frames; SelectedFrame = selected; Width = Math.Max(1, frames.Count * CellWidth); Invalidate();
+        // The same mutable list is reused for inserts, deletes and moves.
+        bool orderChanged = !_frameOrder.SequenceEqual(frames);
+        int previous = SelectedFrame;
+        Frames = frames;
+        SelectedFrame = selected;
+        if (orderChanged)
+        {
+            var retained = frames.ToHashSet();
+            foreach (var frame in _thumbnails.Keys.Where(frame => !retained.Contains(frame)).ToArray())
+                if (_thumbnails.Remove(frame, out var image)) image.Dispose();
+            _frameOrder = frames.ToArray();
+            Width = Math.Max(1, frames.Count * CellWidth);
+            Invalidate();
+        }
+        else if (previous != selected)
+        {
+            InvalidateCell(previous);
+            InvalidateCell(selected);
+        }
     }
 
-    internal void InvalidateSelected() => Invalidate(new Rectangle(SelectedFrame * CellWidth, 0, CellWidth, Height));
+    internal void InvalidateSelected()
+    {
+        if ((uint)SelectedFrame < (uint)Frames.Count && _thumbnails.Remove(Frames[SelectedFrame], out var image)) image.Dispose();
+        InvalidateCell(SelectedFrame);
+    }
+
+    private void InvalidateCell(int index)
+    {
+        if ((uint)index < (uint)Frames.Count) Invalidate(new Rectangle(index * CellWidth, 0, CellWidth, Height));
+    }
+
+    internal void ClearThumbnails()
+    {
+        foreach (var image in _thumbnails.Values) image.Dispose();
+        _thumbnails.Clear();
+        Invalidate();
+    }
+
+    internal Bitmap GetThumbnail(AnimationFrame frame)
+    {
+        if (_thumbnails.TryGetValue(frame, out var image)) return image;
+
+        var grid = frame.Layers[0].Grid;
+        int maxSide = Math.Max(grid.Width, grid.Height);
+        int width = Math.Max(1, 48 * grid.Width / maxSide);
+        int height = Math.Max(1, 48 * grid.Height / maxSide);
+        int[] pixels = new int[width * height];
+        var visible = frame.Layers.Where(layer => layer.Visible).ToArray();
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                int source = (y * grid.Height / height) * grid.Width + x * grid.Width / width;
+                int color = ((x / 5 + y / 5) % 2 == 0 ? Color.White : Color.LightGray).ToArgb();
+                foreach (var layer in visible)
+                    if (layer.Grid.RawPixels[source] != Argb.Transparent) color = layer.Grid.RawPixels[source];
+                pixels[y * width + x] = color;
+            }
+        image = ImageImport.BitmapFromPixels(pixels, new Size(width, height));
+        _thumbnails.Add(frame, image);
+        return image;
+    }
 
     protected override bool IsInputKey(Keys keyData) => (keyData & Keys.KeyCode) is Keys.Left or Keys.Right || base.IsInputKey(keyData);
     protected override void OnKeyDown(KeyEventArgs e)
@@ -55,15 +115,17 @@ internal sealed class FrameTimeline : Control
         if (index >= Frames.Count) index = -1;
         if (index != _hovered)
         {
+            InvalidateCell(_hovered);
             _hovered = index;
-            Invalidate();
+            InvalidateCell(_hovered);
         }
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hovered != -1) { _hovered = -1; Invalidate(); }
+        InvalidateCell(_hovered);
+        _hovered = -1;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -79,7 +141,6 @@ internal sealed class FrameTimeline : Control
         for (int i = first; i <= last; i++)
         {
             var frame = Frames[i];
-            var grid = frame.Layers[0].Grid;
             bool selected = i == SelectedFrame;
             bool hovered = i == _hovered && !selected;
 
@@ -104,26 +165,19 @@ internal sealed class FrameTimeline : Control
             using (var slotBg = new SolidBrush(PixelTheme.CanvasWell))
                 g.FillRectangle(slotBg, slot);
 
-            int w = Math.Max(1, 48 * grid.Width / Math.Max(grid.Width, grid.Height));
-            int h = Math.Max(1, 48 * grid.Height / Math.Max(grid.Width, grid.Height));
-            using var image = new Bitmap(w, h);
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
-            {
-                int source = (y * grid.Height / h) * grid.Width + x * grid.Width / w;
-                int color = ((x / 5 + y / 5) % 2 == 0 ? Color.White : Color.LightGray).ToArgb();
-                foreach (var layer in frame.Layers) if (layer.Visible && layer.Grid.RawPixels[source] != Argb.Transparent) color = layer.Grid.RawPixels[source];
-                image.SetPixel(x, y, Color.FromArgb(color));
-            }
+            var image = GetThumbnail(frame);
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
-            g.DrawImageUnscaled(image, slot.X + (slot.Width - w) / 2, slot.Y + (slot.Height - h) / 2);
+            g.DrawImageUnscaled(image, slot.X + (slot.Width - image.Width) / 2, slot.Y + (slot.Height - image.Height) / 2);
 
             using (var slotBorder = new Pen(selected ? PixelTheme.AccentBright : PixelTheme.CardBorderDark))
                 g.DrawRectangle(slotBorder, slot.X, slot.Y, slot.Width - 1, slot.Height - 1);
 
             var labelRect = new Rectangle(cell.X + 2, slot.Bottom + 2, cell.Width - 4, Math.Max(18, cell.Bottom - slot.Bottom - 3));
-            TextRenderer.DrawText(g, UiText.FrameThumbnailLabel(i + 1), Font, labelRect,
+            string label = UiText.FrameThumbnailLabel(i + 1);
+            if (frame.Tag is { } tag) label += $" · {tag}";
+            TextRenderer.DrawText(g, label, Font, labelRect,
                 selected ? Color.White : PixelTheme.TextSecondary,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -157,4 +211,14 @@ internal sealed class FrameTimeline : Control
     }
 
     protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!Capture) _pressed = -1; }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var image in _thumbnails.Values) image.Dispose();
+            _thumbnails.Clear();
+        }
+        base.Dispose(disposing);
+    }
 }

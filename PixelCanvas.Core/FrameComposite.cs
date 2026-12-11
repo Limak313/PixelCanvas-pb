@@ -6,6 +6,13 @@ internal static class FrameComposite
     internal static int[] Flatten(IReadOnlyList<Layer> layers, int width, int height)
     {
         var pixels = new int[width * height];
+        Flatten(layers, pixels);
+        return pixels;
+    }
+
+    internal static void Flatten(IReadOnlyList<Layer> layers, Span<int> pixels)
+    {
+        pixels.Clear();
         foreach (var layer in layers)
         {
             if (!layer.Visible) continue;
@@ -13,7 +20,6 @@ internal static class FrameComposite
             if (source.Length != pixels.Length) throw new ArgumentException("图层尺寸与画布不一致。");
             for (int i = 0; i < pixels.Length; i++) if (source[i] != Argb.Transparent) pixels[i] = source[i];
         }
-        return pixels;
     }
 
     internal static int[] Flatten(AnimationFrame frame, int width, int height) => Flatten(frame.Layers, width, height);

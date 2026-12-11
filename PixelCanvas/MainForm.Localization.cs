@@ -77,7 +77,7 @@ public sealed partial class MainForm
     /// <summary>切换语言偏好并立即热刷新整个主窗口。</summary>
     internal void SetLanguagePreference(UiLanguagePreference preference, bool save = true)
     {
-        UiText.SetPreference(preference, save);
+        UiText.SetPreference(preference, save && _preferencesRoot is not null, _preferencesRoot);
         ApplyLocalization();
     }
 
@@ -126,6 +126,13 @@ public sealed partial class MainForm
             }
             _languageMenu?.Dispose();
             _languageMenu = null;
+            _recentMenu?.Dispose();
+            _recentMenu = null;
+            ReleaseRecoveryLockOnly();
+            _autosaveTimer.Dispose();
+            _alphaNoticeTimer.Dispose();
+            _previewTimer.Stop();
+            _previewTimer.Dispose();
             _brandIcon?.Dispose();
             _brandIcon = null;
             _toolTip.Dispose();

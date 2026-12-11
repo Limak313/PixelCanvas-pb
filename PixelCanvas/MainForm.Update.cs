@@ -128,12 +128,7 @@ public sealed partial class MainForm
                 UiText.UpdateUnsavedBeforeInstall,
                 UiText.UpdateInstallTitle, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
             if (choice == DialogResult.Cancel) return false;
-            if (choice == DialogResult.Yes)
-            {
-                if (!EnsureProjectPath()) return false;
-                if (!TryWriteProject(_projectPath!)) return false;
-                _dirty = false;
-            }
+            if (choice == DialogResult.Yes && !TrySaveProject()) return false;
         }
         if (!SaveRecovery())
         {
@@ -161,13 +156,4 @@ public sealed partial class MainForm
         if (_updateLink is not null && !_updateLink.IsDisposed) _updateLink.Text = text;
     }
 
-    /// <summary>更新安装退出：保留恢复副本，只释放锁/timer，避免 FormClosing 再次询问保存。</summary>
-    private void ReleaseRecoveryLockOnly()
-    {
-        _autosaveTimer.Stop();
-        _animationTimer.Stop();
-        _recoveryLock?.Dispose();
-        _recoveryLock = null;
-        try { File.Delete(Path.ChangeExtension(RecoveryPath, ".lock")); } catch { }
-    }
 }

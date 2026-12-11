@@ -30,6 +30,15 @@ internal static class UiTestSupport
     public static T Field<T>(object target, string name) =>
         (T)target.GetType().GetField(name, InstanceNonPublic)!.GetValue(target)!;
 
+    public static AnimationFrame CurrentFrame(MainForm form) =>
+        Field<List<AnimationFrame>>(form, "_frames")[Field<int>(form, "_activeFrame")];
+
+    public static PixelGrid ActiveGrid(MainForm form)
+    {
+        var frame = CurrentFrame(form);
+        return frame.Layers[frame.ActiveLayer].Grid;
+    }
+
     public static object Invoke(object target, string name, params object[] args) =>
         target.GetType().GetMethod(name, InstanceNonPublic)!.Invoke(target, args)!;
 

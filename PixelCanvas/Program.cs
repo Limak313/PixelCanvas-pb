@@ -17,7 +17,12 @@ internal static class Program
         {
             UiText.ReloadFromSettings();
             int width = 32, height = 32;
-            if (args.Length != 0 && (args.Length != 2 || !int.TryParse(args[0], out width) || !int.TryParse(args[1], out height) || width is < 4 or > 512 || height is < 4 or > 512))
+            string? initialProjectPath = null;
+            if (args.Length == 1 && args[0].EndsWith(".pxproj", StringComparison.OrdinalIgnoreCase))
+            {
+                initialProjectPath = Path.GetFullPath(args[0]);
+            }
+            else if (args.Length != 0 && (args.Length != 2 || !int.TryParse(args[0], out width) || !int.TryParse(args[1], out height) || width is < 4 or > 512 || height is < 4 or > 512))
             {
                 MessageBox.Show(UiText.InvalidStartupSizeError, "PixelCanvas", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
@@ -27,7 +32,7 @@ internal static class Program
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             CrashHandler.Install();
-            Application.Run(new MainForm(width, height));
+            Application.Run(new MainForm(width, height, initialProjectPath, AppPaths.SettingsRoot));
         }
         catch (Exception exception)
         {

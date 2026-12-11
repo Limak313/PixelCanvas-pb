@@ -12,11 +12,11 @@ Codex 桌面插件使用其自身的插件管理方式；独立部署包与 Code
 
 ## 工具入口
 
-新版 MCP 服务将 78 个操作分为七个入口：`pixelcanvas_canvas`（窗口与画布）、`pixelcanvas_draw`（绘画与读取）、`pixelcanvas_layers`（图层与选区）、`pixelcanvas_animation`（动画）、`pixelcanvas_settings`（视图、参考图与调色板）、`pixelcanvas_files`（保存与导出）和 `pixelcanvas_project`（工程文件）。第八个工具 `pixelcanvas_tool_info` 用于查询操作的完整参数 schema。每个操作只会出现在一个入口的 `action` 枚举里，`pixelcanvas_tool_info` 的枚举是它们的并集。
+新版 MCP 服务将 83 个操作分为七个入口：`pixelcanvas_canvas`（窗口与画布）、`pixelcanvas_draw`（绘画与读取）、`pixelcanvas_layers`（图层与选区）、`pixelcanvas_animation`（动画）、`pixelcanvas_settings`（视图、参考图与调色板）、`pixelcanvas_files`（保存与导出）和 `pixelcanvas_project`（工程文件）。第八个工具 `pixelcanvas_tool_info` 用于查询操作的完整参数 schema。每个操作只会出现在一个入口的 `action` 枚举里，`pixelcanvas_tool_info` 的枚举是它们的并集。
 
 先从分组工具的描述中选择操作名，再用 `pixelcanvas_tool_info` 的 `action` 查询参数。调用分组工具时将原操作名放在 `action`，原参数对象放在 `arguments`，例如 `pixelcanvas_project` 的参数为 `{"action":"project_info","arguments":{"path":"C:\\art\\example.pxproj"}}`。下文列出的原名称均是操作名。为兼容已有客户端，服务仍接受直接使用原名称的调用，但不会在 `tools/list` 中列出这些旧名称。客户端通常需要重启或刷新 MCP 工具列表才能看到新入口；已安装的旧版本插件或部署包不会自动更新。
 
-分组描述只列出“用途 + 动作名 + 示例”，完整参数与限制统一由 `pixelcanvas_tool_info` 提供，避免 `tools/list` 携带全部 78 段说明。省略 `canvas_` / `project_` 前缀的写法在唯一匹配时可直接使用（如 `export_svg`）；多义时（如 `export_png` 同时属于画布与磁盘工程）会返回候选，要求带完整前缀。选错分组时会提示动作实际所属的工具，拼错动作时会给出最接近的候选。
+分组描述只列出“用途 + 动作名 + 示例”，完整参数与限制统一由 `pixelcanvas_tool_info` 提供，避免 `tools/list` 携带全部 83 段说明。省略 `canvas_` / `project_` 前缀的写法在唯一匹配时可直接使用（如 `export_svg`）；多义时（如 `export_png` 同时属于画布与磁盘工程）会返回候选，要求带完整前缀。选错分组时会提示动作实际所属的工具，拼错动作时会给出最接近的候选。
 
 Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主，`tools/list` 只返回 `pixelcanvas_project` 与 `pixelcanvas_tool_info`，`tool_info` 的枚举也只包含 `project_*` 动作；直接调用实时画布工具仍会得到明确的 Windows 平台错误，不会静默失败。
 
@@ -35,10 +35,10 @@ Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主
 - `canvas_info`、`canvas_read_pixels`：读取尺寸、图层和矩形区域；图层索引从底层 0 开始。
 - `canvas_reference_info`、`canvas_reference_image`：读取窗口中已加载参考图的信息和 PNG 预览，预览最长边最多 512 像素，不修改画布；参考图不会保存在工程中。
 - `canvas_paint_pixels`：批量修改像素，单次最多 4096 个，一次调用对应一步撤销。
-- `canvas_draw_shape`：绘制直线、空心矩形或椭圆，一次调用对应一步撤销。
+- `canvas_draw_shape`：绘制直线、空心或实心矩形/椭圆（`filled=true` 仅支持 `rectangle`/`ellipse`，`size` 支持 1–32），一次调用对应一步撤销。
 - `canvas_fill`、`canvas_gradient`：在起点所在的四连通同色区域填充纯色或线性渐变，一次调用对应一步撤销；渐变起止颜色为不透明的 `#RRGGBB`。
 - `canvas_copy_region`、`canvas_move_region`：将矩形区域复制或移动到同图层的指定位置，源和目标需完整位于画布内；透明像素不覆盖目标，移动会清除源区域，可撤销。
-- `canvas_add_layer`、`canvas_undo`、`canvas_redo`：新建图层和撤销 / 重做。
+- `canvas_add_layer`、`canvas_rename_layer`、`canvas_duplicate_layer`、`canvas_merge_layer_down`、`canvas_undo`、`canvas_redo`：新建、重命名、复制、向下合并图层和撤销 / 重做；向下合并要求目标图层与下方图层均可见。
 - `canvas_delete_layer`、`canvas_move_layer`、`canvas_set_layer_visibility`：删除、排序和设置图层显隐，三者都可用 `canvas_undo` 撤销。索引从底层 0 开始；删除须明确提供 `confirm: true`，且至少保留一层。
 - `canvas_save_copy`、`canvas_export_png`：另存为新的工程或 PNG 文件，不更改当前工程路径。
 - `canvas_export_svg`、`canvas_export_frame_sequence`：导出当前帧的 SVG 矢量色块，或把全部帧写成 PNG 序列目录；都不覆盖既有文件。
@@ -49,6 +49,10 @@ Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主
 
 多帧工程中，画布工具操作当前帧；`canvas_info` 返回帧数、当前帧索引、帧率和播放状态。`canvas_add_frame`、`canvas_select_frame`、`canvas_delete_frame`、`canvas_import_frame` 和 `canvas_set_playback` 可管理当前窗口的动画帧；帧索引从 0 开始，删除需明确确认，确认后仍可用 `canvas_undo` 撤销。播放期间修改画布的 MCP 请求会被拒绝，停止播放后可继续编辑。工程文件工具修改当前帧并另存时会保留其他帧。
 
+`canvas_import_frame` 的结果包含 `alphaQuantized`。遇到半透明像素时该字段为 `true`。低于 128 的 alpha 转为透明，其余转为不透明。
+
+`canvas_info` 返回当前帧的 `frameTag` 和实际使用的 `frameDurationMs`。单帧时长可在桌面「帧属性」中设定，播放和 GIF 导出会使用指定时长。GIF 的 `fps` 只决定采用工程帧率的帧在导出时的默认时长。
+
 `canvas_export_gif` 和 `project_export_gif` 将全部帧导出为循环 GIF，未指定路径时保存到 `output\动画`。可指定 1–16 倍缩放，总输出像素（宽 × 高 × 帧数）不超过 16,777,216。GIF 保留透明像素和可见图层合成，但不保留独立图层。调色板有两种模式：省略 `palette` / `use_project_palette` 时自动输出，最多 255 色、超出后量化；传 `palette`（1–255 个 `#RRGGBB`）或 `use_project_palette=true` 时按给定顺序写入固定索引色，透明固定索引 0，画面外颜色映射到最近色。两者不能同时使用，工程调色板超过 255 色会报错。帧延时按 GIF 的百分之一秒精度近似帧率。要继续编辑请另存 `.pxproj`。
 
 `canvas_preview` 以 MCP 图片返回当前帧的可见图层合成 PNG，不含网格与参考图；`max_side` 为 1–512，默认 512。`canvas_batch_frames` 向末尾一次追加 1–32 帧；每项 `copy=true` 复制上一项（第一项复制当前帧），否则新建空白帧，每项可提供与 `canvas_batch_paint` 相同的 `operations`；可选 `fps`。整批成功后切换到最后一帧，失败不修改动画或帧率。整批最多 256 个操作、16384 个显式像素，每帧最多 64 操作；整批作为一步撤销。
@@ -57,21 +61,23 @@ Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主
 
 `canvas_export_sprite_sheet` 和 `project_export_sprite_sheet` 将全部帧从左到右、从上到下排列成 PNG；可选 `columns`（1–64，默认帧数平方根向上取整）和 `scale`（1–16）。结果的 `layout` 包含行列数、每帧尺寸和整图尺寸，空余单元格透明；不包含隐藏图层、网格、参考图和洋葱皮。单边最多 16384 像素、总计最多 16777216 像素。未指定输出路径时使用动画文件夹，不覆盖已有文件。
 
+传入 `metadata: true` 会生成配套的 `.png.json`，并返回 `metadataPath`。JSON 包含 `format: "pixelcanvas-sprite-sheet"`、`version: 1`、相对 PNG 文件名 `image`、`fps`、`order`、`layout` 和 `frames`。每帧含从 0 开始的 `index`、导出 PNG 像素坐标和尺寸 `x`、`y`、`width`、`height`、可为空的 `tag` 及实际时长 `durationMs`。原点位于左上角，坐标和尺寸已应用缩放。未指定单帧时长时使用 `1000 / fps` 毫秒。
+
 `canvas_export_svg` 把当前帧的可见图层写成 SVG：相邻同色像素先横向合并、再纵向合并为 `<rect>`，透明像素不输出，`shape-rendering="crispEdges"` 保证缩放后边缘清晰。结果不随缩放失真，因此没有 `scale` 参数；返回 `rectangles` 为色块数。`path` 必须是尚不存在的 `.svg` 绝对路径，省略时写入默认 PNG 目录。
 
 `canvas_export_frame_sequence` 把全部帧按顺序写成 PNG 序列到 `directory`（必须是新目录或空目录，已有文件不覆盖），文件名默认 `frame-001.png`、`frame-002.png`…，可用 `base_name` 改前缀、`scale` 指定 1–16 倍。返回 `directory`、`frameCount`、`width`、`height`、`scale` 与 `files` 列表；适合游戏引擎逐帧导入。该动作只作用于运行中的画布，磁盘工程请先 `canvas_open_project` 或按需用 `project_export_png` 逐帧处理。
 
-`canvas_replace_color` 在当前帧指定图层替换所有匹配的 `from_color`，支持目标 `to_color` 为 `#RRGGBB` 或 `transparent`，作为一步撤销。`canvas_palette_get` / `canvas_palette_set` 读取或替换工程调色板，`canvas_palette_save` / `canvas_palette_load` 保存和加载 `.pxpal`；更改调色板不改变画布像素，也不进入画布撤销历史。文件最多 128 KiB、最多 1024 色，输出不覆盖已有文件。
+`canvas_replace_color` 在当前帧指定图层替换所有匹配的 `from_color`，支持目标 `to_color` 为 `#RRGGBB` 或 `transparent`，作为一步撤销。`canvas_palette_get` / `canvas_palette_set` 读取或替换工程调色板，`canvas_palette_save` / `canvas_palette_load` 支持保存和加载 `.pxpal`、`.hex`（Lospec）与 `.gpl`（GIMP）调色板；更改调色板不改变画布像素，也不进入画布撤销历史。文件最多 128 KiB、最多 1024 色，输出不覆盖已有文件。
 
-`canvas_export_presets_list`、`canvas_export_presets_put`、`canvas_export_presets_delete` 和 `canvas_export_with_preset` 管理并应用本机预设。格式为 `png`、`gif`、`sheet`；支持 `scale`、GIF `fps`、精灵表 `columns` 和可留空的绝对目录。覆盖同名预设需 `overwrite=true`，删除需 `confirm=true`。导出生成新文件；GIF 的预设帧率只影响导出，不改变工程。预设保存在本机 LocalAppData 的 PixelCanvas 目录，不随工程文件保存。
+`canvas_export_presets_list`、`canvas_export_presets_put`、`canvas_export_presets_delete` 和 `canvas_export_with_preset` 管理并应用本机预设。格式为 `png`、`gif`、`sheet`。可设 `scale`、GIF `fps`、精灵表 `columns` 和 `metadata`，以及可留空的绝对目录。覆盖同名预设需 `overwrite=true`，删除需 `confirm=true`。GIF 预设帧率只影响导出。预设保存在本机 LocalAppData 的 PixelCanvas 目录。
 
 `canvas_reference_load` 读取本地 PNG、JPEG、BMP 或 GIF 参考图，文件最多 64 MiB、图像最多 33554432 像素；`canvas_reference_info` 返回加载时的 `sourcePath`。参考图是加载时的内存快照，路径可能已失效或内容已改变，清除参考图后路径为 null。`canvas_reference_image` 的 `max_side` 可直接设为目标最长边（1–512），返回信息中包含原图尺寸；缩放会重采样，不保证与其他重采样算法的结果一致。`canvas_reference_settings` 设置 `visible` 和 0–100 的 `opacity`，`canvas_reference_clear` 移除参考图。参考图不保存到工程，也不影响像素导出。`canvas_pick_composite_color` 读取当前帧指定位置的可见图层合成色，不包含参考图、网格或洋葱皮。绘制像素、形状、填充、渐变及其批量操作支持布尔参数 `mirror_h`、`mirror_v`，默认均为 false，不继承界面镜像开关；重叠像素按输入顺序覆盖。
 
-`canvas_select_layer` 切换当前图层；`canvas_clear_layer` 清空指定图层并可撤销，`canvas_resize` 切换尺寸并清空所有帧和撤销历史，两者须 `confirm=true`。`canvas_selection_get/set/copy/paste` 控制界面选区及内部缓存，粘贴位置和透明像素行为与界面一致。`canvas_draw_options_get/set` 控制界面工具、颜色、笔刷及镜像；`canvas_view_get/set` 管理缩放、适应、滚动、位置、网格、侧栏与沉浸显示。界面镜像设置不会隐式改变 MCP 绘画请求。
+`canvas_select_layer` 切换当前图层；`canvas_clear_layer` 清空指定图层并可撤销（须 `confirm=true`）。`canvas_resize` 建议传入 `preserve_content=true`，以保留全部帧与图层、扩边或裁剪画布（支持 9 宫格 `anchor` 或成对 `offset_x`/`offset_y`，可用 `canvas_undo` 撤销，无需 `confirm`）。兼容清空模式已弃用，本版仍默认采用该模式，必须传入 `confirm=true` 才能清空所有帧和撤销历史。新建空白画布请用 `open_canvas`。`canvas_selection_get/set/copy/paste` 控制界面选区及内部缓存，粘贴位置和透明像素行为与界面一致；`canvas_selection_transform` 对当前选区执行翻转（`flip_h`/`flip_v`）、90°/180° 旋转（`rotate_cw`/`rotate_ccw`/`rotate_180`）或最近邻缩放（`scale`，传入 `width`、`height`），可撤销。`canvas_draw_options_get/set` 控制界面工具、颜色、笔刷及镜像；`canvas_view_get/set` 管理缩放、适应、滚动、位置、网格、侧栏与沉浸显示。界面镜像设置不会隐式改变 MCP 绘画请求。
 
 ## 工程文件
 
-`project_create` 创建新工程；`project_info` 和 `project_read_pixels` 读取工程；`project_paint_pixels`、`project_draw_shape`、`project_fill`、`project_gradient`、`project_copy_region`、`project_move_region`、`project_add_layer` 将修改保存到新的 `output_path`；`project_export_png` 导出图片。所有路径必须为绝对路径，输出文件必须不存在，原工程不会被覆盖。
+`project_create` 创建新工程；`project_info` 和 `project_read_pixels` 读取工程；`project_resize` 对工程全部帧和图层执行无损扩边或裁剪（支持 `anchor` 或成对 `offset_x`/`offset_y`）并另存到 `output_path`；`project_paint_pixels`、`project_draw_shape`、`project_fill`、`project_gradient`、`project_copy_region`、`project_move_region`、`project_add_layer` 将修改保存到新的 `output_path`；`project_export_png` 导出图片。所有路径必须为绝对路径，输出文件必须不存在，原工程不会被覆盖。
 
 工程图层管理还支持 `project_delete_layer`、`project_move_layer` 和 `project_set_layer_visibility`，结果保存到新工程。MCP 新建文件的显式输出路径（包括 `path`、`output_path`、`png_path` 和 `project_path`）须为符合格式的绝对路径；父目录不存在时自动创建，仍不会覆盖已有输出。输入路径不会自动创建，已打开工程的普通保存仍使用原有路径与外部修改保护。没有权限或父路径被文件占用时返回错误；目录可能在后续参数或写入失败时已创建。
 

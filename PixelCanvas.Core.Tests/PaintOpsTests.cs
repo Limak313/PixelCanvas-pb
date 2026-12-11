@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using PixelCanvas;
 using Xunit;
 
@@ -73,5 +74,95 @@ public class PaintOpsTests
         Assert.True(PaintOps.DrawShape(grid, ToolKind.Line, 0, 0, 3, 0, 1, color, false, false));
         Assert.Equal(color, grid.Get(0, 0));
         Assert.Equal(color, grid.Get(3, 0));
+    }
+
+    [Fact]
+    public void DrawShape_FilledRectangleAndEllipse_FillInteriorAndRespectMirrors()
+    {
+        var rectGrid = new PixelGrid(6, 6);
+        int red = Argb.FromRgb(0xFF0000);
+        Assert.True(PaintOps.DrawShape(rectGrid, ToolKind.Rectangle, 0, 0, 1, 1, 1, red, mirrorH: true, mirrorV: false, filled: true));
+        Assert.Equal(red, rectGrid.Get(0, 0));
+        Assert.Equal(red, rectGrid.Get(1, 1));
+        Assert.Equal(red, rectGrid.Get(4, 0));
+        Assert.Equal(red, rectGrid.Get(5, 1));
+        Assert.Equal(Argb.Transparent, rectGrid.Get(2, 0));
+
+        var ellipseGrid = new PixelGrid(5, 5);
+        int blue = Argb.FromRgb(0x0000FF);
+        Assert.True(PaintOps.DrawShape(ellipseGrid, ToolKind.Ellipse, 1, 1, 3, 3, 1, blue, mirrorH: false, mirrorV: false, filled: true));
+        // 3x3 实心圆应填满中心与四向边缘，四角留空
+        Assert.Equal(blue, ellipseGrid.Get(2, 2));
+        Assert.Equal(blue, ellipseGrid.Get(2, 1));
+        Assert.Equal(blue, ellipseGrid.Get(1, 2));
+        Assert.Equal(Argb.Transparent, ellipseGrid.Get(1, 1));
+        Assert.Equal(Argb.Transparent, ellipseGrid.Get(3, 3));
+
+        // 退化 1x4 实心椭圆退化为线段填充
+        var thinGrid = new PixelGrid(5, 5);
+        Assert.True(PaintOps.DrawShape(thinGrid, ToolKind.Ellipse, 2, 0, 2, 3, 1, blue, false, false, filled: true));
+        for (int y = 0; y <= 3; y++) Assert.Equal(blue, thinGrid.Get(2, y));
+    }
+
+    [Fact]
+    public void ConstrainShapeEnd_LocksLineAnglesAndSquareCircleBounds()
+    {
+        // 接近水平 -> 锁 0°
+        Assert.Equal((15, 5), PaintOps.ConstrainShapeEnd(ToolKind.Line, 5, 5, 15, 7, 32, 32));
+        // 接近垂直 -> 锁 90°
+        Assert.Equal((5, 18), PaintOps.ConstrainShapeEnd(ToolKind.Line, 5, 5, 7, 18, 32, 32));
+        // 45° 对角线
+        Assert.Equal((13, 13), PaintOps.ConstrainShapeEnd(ToolKind.Line, 5, 5, 13, 11, 32, 32));
+        // 矩形与椭圆锁正方形/正圆并防越界
+        Assert.Equal((12, 12), PaintOps.ConstrainShapeEnd(ToolKind.Rectangle, 4, 4, 12, 7, 16, 16));
+        Assert.Equal((15, 15), PaintOps.ConstrainShapeEnd(ToolKind.Ellipse, 10, 10, 20, 12, 16, 16));
+    }
+
+    [Fact]
+    public void ApplyBrush_SupportsUpToMaxBrushSize32_AndMcpShapeValidatesFilledAndSize()
+    {
+        var grid = new PixelGrid(40, 40);
+        int green = Argb.FromRgb(0x00FF00);
+        Assert.True(PaintOps.ApplyBrush(grid, 2, 2, PaintOps.MaxBrushSize, green, false, false));
+        Assert.Equal(green, grid.Get(2, 2));
+        Assert.Equal(green, grid.Get(33, 33));
+        Assert.Equal(Argb.Transparent, grid.Get(34, 34));
+
+        var layer = new Layer("L1", new PixelGrid(16, 16));
+        var layers = new List<Layer> { layer };
+        Assert.True(McpCanvas.Shape(new JsonObject
+        {
+            ["shape"] = "rectangle",
+            ["x1"] = 1,
+            ["y1"] = 1,
+            ["x2"] = 3,
+            ["y2"] = 3,
+            ["color"] = "#FF00FF",
+            ["size"] = 12,
+            ["filled"] = true,
+        }, layers, 0));
+        Assert.Equal(Argb.FromRgb(0xFF00FF), layer.Grid.Get(2, 2));
+
+        Assert.Throws<ArgumentException>(() => McpCanvas.Shape(new JsonObject
+        {
+            ["shape"] = "line",
+            ["x1"] = 0,
+            ["y1"] = 0,
+            ["x2"] = 3,
+            ["y2"] = 3,
+            ["color"] = "#FF0000",
+            ["filled"] = true,
+        }, layers, 0));
+
+        Assert.Throws<ArgumentException>(() => McpCanvas.Shape(new JsonObject
+        {
+            ["shape"] = "line",
+            ["x1"] = 0,
+            ["y1"] = 0,
+            ["x2"] = 3,
+            ["y2"] = 3,
+            ["color"] = "#FF0000",
+            ["size"] = 33,
+        }, layers, 0));
     }
 }

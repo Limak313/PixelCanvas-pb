@@ -68,6 +68,85 @@ public class ExportTests
     }
 
     [Fact]
+    public async Task SpriteSheet_FileToolWritesScaledFrameMetadata()
+    {
+        using var dir = new TempDir();
+        string path = dir.File("精灵表.png");
+        var source = SampleFrames();
+        source[0].Tag = "idle";
+        source[0].DurationMs = 250;
+        string projectPath = dir.File("tagged.pxproj");
+        ProjectFile.Save(projectPath, source[0].Layers, 0, ["ABCDEF"], frames: source, framesPerSecond: 12);
+        var result = await McpTestHost.ProjectActionAsync("project_export_sprite_sheet", new
+        {
+            path = projectPath, output_path = path, columns = 1, scale = 2, metadata = true,
+        });
+
+        string jsonPath = result["metadataPath"]!.GetValue<string>();
+        Assert.Equal(path + ".json", jsonPath);
+        using var json = JsonDocument.Parse(File.ReadAllText(jsonPath));
+        var root = json.RootElement;
+        Assert.Equal("精灵表.png", root.GetProperty("image").GetString());
+        Assert.Equal(12, root.GetProperty("fps").GetInt32());
+        Assert.Collection(root.GetProperty("frames").EnumerateArray(),
+            frame =>
+            {
+                Assert.Equal((0, 0, 0, 8, 8), ReadFrame(frame));
+                Assert.Equal("idle", frame.GetProperty("tag").GetString());
+                Assert.Equal(250.0, frame.GetProperty("durationMs").GetDouble());
+            },
+            frame =>
+            {
+                Assert.Equal((1, 0, 8, 8, 8), ReadFrame(frame));
+                Assert.Equal(1000.0 / 12, frame.GetProperty("durationMs").GetDouble());
+            });
+        using var bitmap = new Bitmap(path);
+        Assert.Equal(8, bitmap.Width);
+        Assert.Equal(16, bitmap.Height);
+        Assert.Equal(Argb.FromRgb(0xFEDCBA), bitmap.GetPixel(6, 10).ToArgb());
+
+        static (int, int, int, int, int) ReadFrame(JsonElement frame) =>
+            (frame.GetProperty("index").GetInt32(), frame.GetProperty("x").GetInt32(), frame.GetProperty("y").GetInt32(),
+             frame.GetProperty("width").GetInt32(), frame.GetProperty("height").GetInt32());
+    }
+
+    [Fact]
+    public void GifPerFrameDelaysUseOverridesAndNeverRoundToZero()
+    {
+        using var dir = new TempDir();
+        var source = SampleFrames();
+        source[1].DurationMs = 10;
+        source.Add(new AnimationFrame(source[0].Layers) { DurationMs = 10 });
+        source.Add(new AnimationFrame(source[1].Layers) { DurationMs = 200 });
+        string path = dir.File("timed.gif");
+        GifExport.Save(path, source, 8, 1);
+
+        using var gif = Image.FromFile(path);
+        byte[] delays = gif.GetPropertyItem(0x5100)!.Value!;
+        var centiseconds = Enumerable.Range(0, source.Count).Select(index => BitConverter.ToInt32(delays, index * 4)).ToArray();
+        Assert.Equal(new[] { 12, 2, 1, 19 }, centiseconds);
+    }
+
+    [Fact]
+    public void SpriteSheet_MetadataConflictAndPngCommitFailurePreserveExistingFiles()
+    {
+        using var dir = new TempDir();
+        string path = dir.File("sheet.png");
+        string metadataPath = path + ".json";
+        File.WriteAllText(metadataPath, "original layout");
+        Assert.Throws<IOException>(() => SpriteSheetExport.Save(path, SampleFrames(), 2, 1, writeMetadata: true));
+        Assert.False(File.Exists(path));
+        Assert.Equal("original layout", File.ReadAllText(metadataPath));
+
+        Directory.CreateDirectory(path);
+        Assert.Throws<UnauthorizedAccessException>(() => SpriteSheetExport.Save(path, SampleFrames(), 2, 1,
+            overwrite: true, writeMetadata: true, overwriteMetadata: true));
+        Assert.Equal("original layout", File.ReadAllText(metadataPath));
+        Assert.Empty(Directory.GetFiles(dir.Path, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(dir.Path, "*.bak"));
+    }
+
+    [Fact]
     public async Task Export_CreatesNestedParentDirectory()
     {
         using var dir = new TempDir();

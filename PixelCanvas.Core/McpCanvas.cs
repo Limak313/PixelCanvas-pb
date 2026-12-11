@@ -11,7 +11,7 @@ internal static class McpCanvas
 {
     private const int MaxPixels = 4096;
 
-    internal static int[] Batch(JsonObject args, IReadOnlyList<Layer> layers, int active)
+    internal static int[] Batch(JsonObject args, IReadOnlyList<Layer> layers, int active, Action<Layer, int[]>? commit = null)
     {
         if (args["operations"] is not JsonArray operations || operations.Count is < 1 or > 64)
             throw new ArgumentException("operations 必须包含 1–64 个操作。");
@@ -50,11 +50,17 @@ internal static class McpCanvas
         for (int i = 0; i < layers.Count; i++)
         {
             if (layers[i].Grid.RawPixels.AsSpan().SequenceEqual(copies[i].Grid.RawPixels)) continue;
-            layers[i].History.Commit(layers[i].Grid.Snapshot());
+            CommitEdit(layers[i], layers[i].Grid.Snapshot(), commit);
             layers[i].Grid.Restore(copies[i].Grid.Snapshot());
             changed.Add(i);
         }
         return changed.ToArray();
+    }
+
+    private static void CommitEdit(Layer layer, int[] before, Action<Layer, int[]>? commit)
+    {
+        if (commit is null) layer.History.Commit(before);
+        else commit(layer, before);
     }
 
     internal static int Number(JsonObject o, string name, int fallback = -1)
@@ -75,6 +81,38 @@ internal static class McpCanvas
         if (args[name] is null) return false;
         if (args[name] is JsonValue value && value.TryGetValue<bool>(out bool result)) return result;
         throw new ArgumentException($"{name} 必须是布尔值。");
+    }
+
+    internal static (int Width, int Height) ResizeDimensions(JsonObject args)
+    {
+        int width = Number(args, "width"), height = Number(args, "height");
+        if (width is < CanvasResize.MinSize or > CanvasResize.MaxSize || height is < CanvasResize.MinSize or > CanvasResize.MaxSize)
+            throw new ArgumentException($"宽高须为 {CanvasResize.MinSize}–{CanvasResize.MaxSize}。");
+        return (width, height);
+    }
+
+    internal static (int X, int Y, string? Anchor) ResizePlacement(JsonObject args, PixelGrid source, int width, int height)
+    {
+        bool hasX = args["offset_x"] is not null, hasY = args["offset_y"] is not null;
+        if (hasX != hasY)
+            throw new ArgumentException("offset_x 与 offset_y 必须成对提供。");
+
+        bool hasAnchor = args["anchor"] is not null;
+        if (hasX)
+        {
+            if (hasAnchor)
+                throw new ArgumentException("anchor 与 offset_x / offset_y 不能同时指定。");
+            int x = Number(args, "offset_x"), y = Number(args, "offset_y");
+            if (x is < CanvasResize.MinOffset or > CanvasResize.MaxOffset || y is < CanvasResize.MinOffset or > CanvasResize.MaxOffset)
+                throw new ArgumentException($"offset_x 与 offset_y 须为 {CanvasResize.MinOffset}–{CanvasResize.MaxOffset}。");
+            return (x, y, null);
+        }
+
+        CanvasAnchor anchor = CanvasAnchor.Center;
+        if (hasAnchor && !CanvasResize.TryParseAnchor(Text(args, "anchor"), out anchor))
+            throw new ArgumentException("anchor 必须为 top_left、top_center、top_right、middle_left、center、middle_right、bottom_left、bottom_center 或 bottom_right。");
+        var (offsetX, offsetY) = CanvasResize.ComputeOffset(source.Width, source.Height, width, height, anchor);
+        return (offsetX, offsetY, CanvasResize.FormatAnchor(anchor));
     }
 
     internal static object ReadComposite(JsonObject args, IReadOnlyList<Layer> layers)
@@ -128,7 +166,7 @@ internal static class McpCanvas
         return new { layer, x, y, width = w, height = h, pixels = rows };
     }
 
-    internal static bool Paint(JsonObject args, IReadOnlyList<Layer> layers, int active, Action<int[]>? commit = null)
+    internal static bool Paint(JsonObject args, IReadOnlyList<Layer> layers, int active, Action<Layer, int[]>? commit = null)
     {
         int layerIndex = LayerIndex(args, layers, active);
         var layer = layers[layerIndex];
@@ -155,7 +193,7 @@ internal static class McpCanvas
             if (mirrorH && mirrorV) layer.Grid.Set(layer.Grid.Width - 1 - p.X, layer.Grid.Height - 1 - p.Y, p.Color);
         }
         bool changed = !layer.Grid.RawPixels.AsSpan().SequenceEqual(before);
-        if (changed) commit?.Invoke(before);
+        if (changed) commit?.Invoke(layer, before);
         return changed;
     }
 
@@ -168,7 +206,7 @@ internal static class McpCanvas
         return Argb.FromRgb(rgb);
     }
 
-    internal static (int Layer, int Count) ReplaceColor(JsonObject args, IReadOnlyList<Layer> layers, int active)
+    internal static (int Layer, int Count) ReplaceColor(JsonObject args, IReadOnlyList<Layer> layers, int active, Action<Layer, int[]>? commit = null)
     {
         int index = LayerIndex(args, layers, active);
         var layer = layers[index];
@@ -179,11 +217,11 @@ internal static class McpCanvas
         if (count == 0) return (index, 0);
         int[] before = layer.Grid.Snapshot();
         for (int i = 0; i < layer.Grid.RawPixels.Length; i++) if (layer.Grid.RawPixels[i] == from) layer.Grid.RawPixels[i] = to;
-        layer.History.Commit(before);
+        CommitEdit(layer, before, commit);
         return (index, count);
     }
 
-    internal static bool Shape(JsonObject args, IReadOnlyList<Layer> layers, int active, Action<int[]>? commit = null)
+    internal static bool Shape(JsonObject args, IReadOnlyList<Layer> layers, int active, Action<Layer, int[]>? commit = null)
     {
         int layerIndex = LayerIndex(args, layers, active);
         var layer = layers[layerIndex];
@@ -197,18 +235,21 @@ internal static class McpCanvas
         };
         int x1 = Number(args, "x1"), y1 = Number(args, "y1"), x2 = Number(args, "x2"), y2 = Number(args, "y2");
         int size = Number(args, "size", 1);
-        if (!layer.Grid.InBounds(x1, y1) || !layer.Grid.InBounds(x2, y2) || size is < 1 or > 4)
-            throw new ArgumentException("坐标超出画布或画笔大小不在 1–4 之间。");
+        if (!layer.Grid.InBounds(x1, y1) || !layer.Grid.InBounds(x2, y2) || size is < 1 or > PaintOps.MaxBrushSize)
+            throw new ArgumentException($"坐标超出画布或画笔大小不在 1–{PaintOps.MaxBrushSize} 之间。");
+        bool filled = Flag(args, "filled");
+        if (filled && tool == ToolKind.Line)
+            throw new ArgumentException("直线不支持 filled=true，仅 rectangle 和 ellipse 支持实心绘制。");
         int color = ParseColor(Text(args, "color"));
         bool mirrorH = Flag(args, "mirror_h"), mirrorV = Flag(args, "mirror_v");
         int[] before = layer.Grid.Snapshot();
-        PaintOps.DrawShape(layer.Grid, tool, x1, y1, x2, y2, size, color, mirrorH, mirrorV);
+        PaintOps.DrawShape(layer.Grid, tool, x1, y1, x2, y2, size, color, mirrorH, mirrorV, filled);
         bool changed = !layer.Grid.RawPixels.AsSpan().SequenceEqual(before);
-        if (changed) commit?.Invoke(before);
+        if (changed) commit?.Invoke(layer, before);
         return changed;
     }
 
-    internal static bool Fill(JsonObject args, IReadOnlyList<Layer> layers, int active, bool gradient, Action<int[]>? commit = null)
+    internal static bool Fill(JsonObject args, IReadOnlyList<Layer> layers, int active, bool gradient, Action<Layer, int[]>? commit = null)
     {
         int index = LayerIndex(args, layers, active);
         var layer = layers[index];
@@ -223,11 +264,11 @@ internal static class McpCanvas
         int[] before = layer.Grid.Snapshot();
         bool changed = gradient ? PaintOps.GradientFill(layer.Grid, x, y, endX, endY, start, end, mirrorH, mirrorV)
             : PaintOps.FloodFill(layer.Grid, x, y, start, mirrorH, mirrorV);
-        if (changed) commit?.Invoke(before);
+        if (changed) commit?.Invoke(layer, before);
         return changed;
     }
 
-    internal static bool TransferRegion(JsonObject args, IReadOnlyList<Layer> layers, int active, bool move, Action<int[]>? commit = null)
+    internal static bool TransferRegion(JsonObject args, IReadOnlyList<Layer> layers, int active, bool move, Action<Layer, int[]>? commit = null)
     {
         var layer = layers[LayerIndex(args, layers, active)];
         if (!layer.Visible) throw new ArgumentException("不能修改隐藏图层。");
@@ -248,17 +289,18 @@ internal static class McpCanvas
             if (color != Argb.Transparent) grid.Set(destX + dx, destY + dy, color);
         }
         bool changed = !grid.RawPixels.AsSpan().SequenceEqual(before);
-        if (changed) commit?.Invoke(before);
+        if (changed) commit?.Invoke(layer, before);
         return changed;
     }
 
-    internal static (int Active, bool Changed) ManageLayer(JsonObject args, List<Layer> layers, int active, string action)
+    internal static (int Active, bool Changed) ManageLayer(JsonObject args, List<Layer> layers, int active, string action, Action? beforeChange = null)
     {
         int index = LayerIndex(args, layers, active);
         if (action == "delete")
         {
             if (args["confirm"]?.GetValue<bool>() != true) throw new ArgumentException("删除图层会丢掉该层像素（可用 canvas_undo 撤销），必须传入 confirm=true。");
             if (layers.Count == 1) throw new ArgumentException("至少保留一个图层。");
+            beforeChange?.Invoke();
             layers.RemoveAt(index);
             if (index < active) active--;
             else if (index == active) active = Math.Min(active, layers.Count - 1);
@@ -267,13 +309,15 @@ internal static class McpCanvas
         if (action == "visibility")
         {
             if (args["visible"] is not JsonValue v || !v.TryGetValue<bool>(out bool visible)) throw new ArgumentException("visible 必须是布尔值。");
-            bool changed = layers[index].Visible != visible;
+            if (layers[index].Visible == visible) return (active, false);
+            beforeChange?.Invoke();
             layers[index].Visible = visible;
-            return (active, changed);
+            return (active, true);
         }
         int target = Number(args, "target_index");
         if (target < 0 || target >= layers.Count) throw new ArgumentException("目标图层索引超出范围。");
         if (target == index) return (active, false);
+        beforeChange?.Invoke();
         var selected = layers[active];
         var layer = layers[index];
         layers.RemoveAt(index);
@@ -288,6 +332,18 @@ internal static class McpCanvas
             throw new ArgumentException($"{key} 必须是 {extension} 文件的绝对路径。");
         if (source is not null && string.Equals(Path.GetFullPath(source), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("输出路径不能与源文件相同。");
+        if (File.Exists(path)) throw new IOException("输出文件已存在，请选择新路径。");
+        string? parent = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (string.IsNullOrEmpty(parent)) throw new ArgumentException($"{key} 的父目录无效。");
+        Directory.CreateDirectory(parent);
+        return path;
+    }
+
+    internal static string NewPalettePath(JsonObject args, string key)
+    {
+        string path = args[key] is null ? OutputPaths.NewFile(".pxpal") : Text(args, key);
+        if (!Path.IsPathFullyQualified(path) || !PaletteFile.IsSupportedExtension(path))
+            throw new ArgumentException($"{key} 必须是 .pxpal、.hex 或 .gpl 文件的绝对路径。");
         if (File.Exists(path)) throw new IOException("输出文件已存在，请选择新路径。");
         string? parent = Path.GetDirectoryName(Path.GetFullPath(path));
         if (string.IsNullOrEmpty(parent)) throw new ArgumentException($"{key} 的父目录无效。");

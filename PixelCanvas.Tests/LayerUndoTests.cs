@@ -159,4 +159,82 @@ public class LayerUndoTests
             Assert.Equal("transparent", Color(form, 1, 1));
         });
     }
+
+    [Fact]
+    public void PixelEdit_DropsStructureRedo_AndNoOpKeepsIt()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(4, 4);
+            Paint(form, 0, 0, "#FF0000");
+            Call(form, "duplicate_layer", new { });
+            Undo(form);
+            var redoButton = UiTestSupport.Field<Button>(form, "_redoButton");
+            Assert.True(redoButton.Enabled);
+
+            Paint(form, 0, 0, "#FF0000");
+            Assert.True(redoButton.Enabled);
+            Call(form, "batch_paint", new
+            {
+                operations = new[] { new { type = "paint", pixels = new[] { new { x = 1, y = 0, color = "#00FF00" } } } },
+            });
+
+            Assert.False(redoButton.Enabled);
+            Assert.False(Data(Call(form, "redo", new { }))["changed"]!.GetValue<bool>());
+            Assert.Equal(1, LayerCount(form));
+            Assert.Equal("#00FF00", Color(form, 1, 0));
+        });
+    }
+
+    [Fact]
+    public void InactiveLayerHistory_EnablesGlobalButtons_AndTargetedUndoKeepsSelection()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var dir = new TempDir();
+            string path = dir.File("layers.pxproj");
+            ProjectFile.Save(path, [new("One", new(4, 4)), new("Two", new(4, 4))], 1, ["000000"]);
+            using var form = new MainForm(4, 4);
+            Assert.True(form.OpenProjectFromPath(path, confirmDiscard: false, showErrors: false));
+            var undoButton = UiTestSupport.Field<Button>(form, "_undoButton");
+            var redoButton = UiTestSupport.Field<Button>(form, "_redoButton");
+            Assert.False(undoButton.Enabled);
+
+            Call(form, "paint", new { layer = 0, pixels = new[] { new { x = 0, y = 0, color = "#FF0000" } } });
+            Assert.True(undoButton.Enabled);
+            Assert.True(Data(Call(form, "undo", new { layer = 0 }))["changed"]!.GetValue<bool>());
+            Assert.Equal(1, ActiveLayer(form));
+            Assert.False(undoButton.Enabled);
+            Assert.True(redoButton.Enabled);
+
+            UiTestSupport.Invoke(form, "DoRedo");
+            Assert.Equal(0, ActiveLayer(form));
+            Assert.Equal("#FF0000", Color(form, 0, 0));
+            Assert.True(undoButton.Enabled);
+            Assert.False(redoButton.Enabled);
+        });
+    }
+
+    [Fact]
+    public void MergeInactiveLayer_KeepsTheSelectedLayer()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(4, 4);
+            Call(form, "add_layer", new { });
+            Paint(form, 0, 0, "#FF0000");
+            Call(form, "add_layer", new { });
+            var selected = UiTestSupport.CurrentFrame(form).Layers[2];
+
+            Call(form, "merge_layer_down", new { layer = 1 });
+            Assert.Equal(2, LayerCount(form));
+            Assert.Equal(1, ActiveLayer(form));
+            Assert.Same(selected, UiTestSupport.CurrentFrame(form).Layers[1]);
+            Assert.Equal("#FF0000", Color(form, 0, 0));
+
+            Undo(form);
+            Assert.Equal(2, ActiveLayer(form));
+            Assert.Same(selected, UiTestSupport.CurrentFrame(form).Layers[2]);
+        });
+    }
 }

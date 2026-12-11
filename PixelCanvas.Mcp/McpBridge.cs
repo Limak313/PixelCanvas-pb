@@ -23,10 +23,10 @@ public static class McpBridge
         {"type":"object","properties":{"process_id":{"type":"integer"},"layer":{"type":"integer","description":"从 0 开始，默认为当前图层"},"pixels":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"color":{"type":"string","description":"#RRGGBB 或 transparent"}},"required":["x","y","color"],"additionalProperties":false}}},"required":["pixels"],"additionalProperties":false}
         """);
     private static readonly JsonObject ShapeSchema = Schema("""
-        {"type":"object","properties":{"process_id":{"type":"integer"},"layer":{"type":"integer"},"shape":{"type":"string","enum":["line","rectangle","ellipse"]},"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"color":{"type":"string","description":"#RRGGBB 或 transparent"},"size":{"type":"integer","minimum":1,"maximum":4}},"required":["shape","x1","y1","x2","y2","color"],"additionalProperties":false}
+        {"type":"object","properties":{"process_id":{"type":"integer"},"layer":{"type":"integer"},"shape":{"type":"string","enum":["line","rectangle","ellipse"]},"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"color":{"type":"string","description":"#RRGGBB 或 transparent"},"size":{"type":"integer","minimum":1,"maximum":32},"filled":{"type":"boolean","description":"rectangle/ellipse 是否实心填充，默认 false"}},"required":["shape","x1","y1","x2","y2","color"],"additionalProperties":false}
         """);
     private static readonly JsonObject BatchSchema = Schema("""
-        {"type":"object","properties":{"process_id":{"type":"integer"},"operations":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"type":{"type":"string","enum":["paint","shape","fill","gradient"]},"layer":{"type":"integer"},"pixels":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"color":{"type":"string"}},"required":["x","y","color"],"additionalProperties":false}},"shape":{"type":"string","enum":["line","rectangle","ellipse"]},"x":{"type":"integer"},"y":{"type":"integer"},"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"end_x":{"type":"integer"},"end_y":{"type":"integer"},"color":{"type":"string"},"start_color":{"type":"string"},"end_color":{"type":"string"},"size":{"type":"integer","minimum":1,"maximum":4}},"required":["type"],"additionalProperties":false}}},"required":["operations"],"additionalProperties":false}
+        {"type":"object","properties":{"process_id":{"type":"integer"},"operations":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"type":{"type":"string","enum":["paint","shape","fill","gradient"]},"layer":{"type":"integer"},"pixels":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"color":{"type":"string"}},"required":["x","y","color"],"additionalProperties":false}},"shape":{"type":"string","enum":["line","rectangle","ellipse"]},"x":{"type":"integer"},"y":{"type":"integer"},"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"end_x":{"type":"integer"},"end_y":{"type":"integer"},"color":{"type":"string"},"start_color":{"type":"string"},"end_color":{"type":"string"},"size":{"type":"integer","minimum":1,"maximum":32},"filled":{"type":"boolean","description":"rectangle/ellipse 是否实心填充，默认 false"}},"required":["type"],"additionalProperties":false}}},"required":["operations"],"additionalProperties":false}
         """);
     private static JsonObject CreateArtworkSchema()
     {
@@ -72,6 +72,7 @@ public static class McpBridge
     {
         var schema = project ? FileExportSchema() : (JsonObject)CanvasOutputSchema.DeepClone();
         schema["properties"]!["columns"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 64, ["description"] = "每行帧数；默认向上取整的帧数平方根" };
+        schema["properties"]!["metadata"] = new JsonObject { ["type"] = "boolean", ["description"] = "同时输出 .png.json 帧布局，默认 false" };
         return schema;
     }
     private static readonly JsonObject CanvasLayerSchema = Schema("""
@@ -163,134 +164,133 @@ public static class McpBridge
         };
     }
 
-    private static object LegacyTools() => new
-    {
-        tools = new object[] {
-        new { name = "open_canvas", description = "打开画布；reuse_existing=true 时可复用同尺寸未修改的空白窗口，多个候选需指定 process_id；force_new 新建。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"force_new\":{\"type\":\"boolean\"},\"reuse_existing\":{\"type\":\"boolean\"},\"process_id\":{\"type\":\"integer\",\"minimum\":1}},\"additionalProperties\":false}") },
-        new { name = "create_artwork", description = "新开画布或复用未修改的空白画布、建立图层、批量绘画并保存为新工程；失败返回已完成阶段及窗口 ID。", inputSchema = CreateArtworkSchema() },
-        new { name = "list_canvases", description = "列出本机运行中的 PixelCanvas 窗口及进程 ID。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}") },
-        new { name = "canvas_info", description = "读取正在运行的画布尺寸、图层和当前图层。", inputSchema = InfoSchema },
-        new { name = "canvas_select_layer", description = "切换当前选中图层，不修改像素。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"layer\"],\"additionalProperties\":false}") },
-        new { name = "canvas_clear_layer", description = "清空指定图层，可撤销；必须显式确认。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\"},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"confirm\"],\"additionalProperties\":false}") },
-        new { name = "canvas_resize", description = "改变画布尺寸会清空所有帧和历史，必须显式确认。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"width\",\"height\",\"confirm\"],\"additionalProperties\":false}") },
-        new { name = "canvas_selection_get", description = "读取界面选区和复制缓存状态。", inputSchema = InfoSchema },
-        new { name = "canvas_selection_set", description = "设置界面矩形选区，或 clear=true 取消选区。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"clear\":{\"type\":\"boolean\"}},\"additionalProperties\":false}") },
-        new { name = "canvas_selection_copy", description = "复制当前界面选区到软件内部缓存。", inputSchema = InfoSchema },
-        new { name = "canvas_selection_paste", description = "粘贴内部选区缓存，位置和透明像素行为与界面一致。", inputSchema = InfoSchema },
-        new { name = "canvas_draw_options_get", description = "读取界面当前工具、颜色、画笔和镜像设置。", inputSchema = InfoSchema },
-        new { name = "canvas_draw_options_set", description = "设置界面工具、颜色、画笔大小和镜像；MCP 绘画仍需在调用时明确指定镜像。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"tool\":{\"type\":\"string\",\"enum\":[\"pencil\",\"eraser\",\"eyedropper\",\"fill\",\"line\",\"rectangle\",\"ellipse\",\"selection\",\"gradient\"]},\"color\":{\"type\":\"string\"},\"gradient_end\":{\"type\":\"string\"},\"brush_size\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4},\"mirror_h\":{\"type\":\"boolean\"},\"mirror_v\":{\"type\":\"boolean\"}},\"additionalProperties\":false}") },
-        new { name = "canvas_view_get", description = "读取缩放、滚动、画布位置、网格、沉浸和侧栏状态。", inputSchema = InfoSchema },
-        new { name = "canvas_view_set", description = "设置画布视图；沉浸模式下侧栏设置需先退出沉浸。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"zoom\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":128},\"fit\":{\"type\":\"boolean\"},\"scroll_x\":{\"type\":\"integer\",\"minimum\":0},\"scroll_y\":{\"type\":\"integer\",\"minimum\":0},\"placement\":{\"type\":\"string\",\"enum\":[\"center\",\"top_left\"]},\"grid\":{\"type\":\"boolean\"},\"immersive\":{\"type\":\"boolean\"},\"left_sidebar\":{\"type\":\"boolean\"},\"right_sidebar\":{\"type\":\"boolean\"}},\"additionalProperties\":false}") },
-        new { name = "canvas_preview", description = "读取当前帧可见图层合成后的透明 PNG 预览，不含参考图与网格。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"max_side\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":512}},\"additionalProperties\":false}") },
-        new { name = "canvas_add_frame", description = "在当前帧后新增空白帧或复制当前帧并切换。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"copy\":{\"type\":\"boolean\",\"description\":\"true 复制当前帧，默认 false 新增空白帧\"}},\"additionalProperties\":false}") },
-        new { name = "canvas_batch_frames", description = "一次向末尾追加最多 32 帧，并对每帧批量绘画；全部成功才写入。每帧最多 64 操作，合计最多 256 操作、16384 像素。整批追加可一步撤销。", inputSchema = BatchFramesSchema() },
-        new { name = "canvas_select_frame", description = "切换动画帧，索引从 0 开始。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"frame\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"frame\"],\"additionalProperties\":false}") },
-        new { name = "canvas_move_frame", description = "将动画帧移动到目标位置，索引从 0 开始；当前选中的帧保持选中，排序可撤销。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"frame\":{\"type\":\"integer\",\"minimum\":0},\"target_index\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"frame\",\"target_index\"],\"additionalProperties\":false}") },
-        new { name = "canvas_set_onion_skin", description = "设置洋葱皮开关；仅影响窗口显示，播放期间暂时隐藏，不进入预览或导出。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"enabled\":{\"type\":\"boolean\"}},\"required\":[\"enabled\"],\"additionalProperties\":false}") },
-        new { name = "canvas_delete_frame", description = "删除当前帧，须明确确认且至少保留一帧；删除可用 canvas_undo 撤销。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"confirm\"],\"additionalProperties\":false}") },
-        new { name = "canvas_import_frame", description = "从本机绝对路径导入同尺寸 PNG、JPEG 或 BMP 图片作为新帧；alpha 小于 128 变透明，其余变不透明，不保留半透明。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}") },
-        new { name = "canvas_set_playback", description = "开始或停止动画，可同时设置每秒 1–60 帧。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"playing\":{\"type\":\"boolean\"},\"fps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":60}},\"required\":[\"playing\"],\"additionalProperties\":false}") },
-        new { name = "canvas_read_pixels", description = "读取当前画布的指定图层区域，最多 4096 像素。", inputSchema = ReadSchema },
-        new { name = "canvas_pick_composite_color", description = "读取当前帧指定坐标的可见图层合成颜色，不包含参考图、网格或洋葱皮。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false}") },
-        new { name = "canvas_reference_info", description = "读取参考图状态、原始尺寸和加载时的 sourcePath；文件可能已移动、修改或删除，图像为加载时的快照。", inputSchema = InfoSchema },
-        new { name = "canvas_reference_image", description = "以 PNG 图片读取窗口中已加载的参考图，保留原始内容并限制最长边，供观察或临摹；不读取画布合成图。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"max_side\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":512,\"description\":\"预览最长边像素数，默认 512\"}},\"additionalProperties\":false}") },
-        new { name = "canvas_reference_load", description = "从本机绝对路径加载 PNG、JPEG、BMP 或 GIF 参考图，不修改画布。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}") },
-        new { name = "canvas_reference_settings", description = "设置参考图显示状态和不透明度百分比，至少传一个参数。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"visible\":{\"type\":\"boolean\"},\"opacity\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100}},\"additionalProperties\":false}") },
-        new { name = "canvas_reference_clear", description = "移除已加载的参考图，不修改画布。", inputSchema = InfoSchema },
-        new { name = "canvas_paint_pixels", description = "在运行中的画布批量绘制像素，一次调用对应一步撤销。", inputSchema = PaintSchema },
-        new { name = "canvas_replace_color", description = "替换当前帧指定图层中匹配的全部颜色，可撤销；支持 transparent。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\"},\"from_color\":{\"type\":\"string\"},\"to_color\":{\"type\":\"string\"}},\"required\":[\"from_color\",\"to_color\"],\"additionalProperties\":false}") },
-        new { name = "canvas_palette_get", description = "读取当前工程调色板。", inputSchema = InfoSchema },
-        new { name = "canvas_palette_set", description = "替换当前工程调色板；不改变画布像素。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"colors\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":1024,\"items\":{\"type\":\"string\"}}},\"required\":[\"colors\"],\"additionalProperties\":false}") },
-        new { name = "canvas_palette_load", description = "从 .pxpal 文件加载调色板，不改变画布像素。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}") },
-        new { name = "canvas_palette_save", description = "将调色板保存到新的 .pxpal 文件，不覆盖已有文件。", inputSchema = CanvasOutputSchema },
-        new { name = "canvas_batch_paint", description = "依次批量绘制像素、形状、填充或渐变；全部成功才生效，每个受影响图层各一步撤销。最多64个操作，合计16384个像素。", inputSchema = BatchSchema },
-        new { name = "canvas_draw_shape", description = "在运行中的画布绘制直线、空心矩形或椭圆，可撤销。", inputSchema = ShapeSchema },
-        new { name = "canvas_fill", description = "填充起点所在的四连通同色区域，可撤销。", inputSchema = FillSchema },
-        new { name = "canvas_gradient", description = "在起点所在的四连通同色区域绘制线性渐变，可撤销。", inputSchema = GradientSchema },
-        new { name = "canvas_copy_region", description = "复制当前图层矩形区域到指定位置；透明像素不覆盖目标，可撤销。", inputSchema = RegionSchema },
-        new { name = "canvas_move_region", description = "移动当前图层矩形区域到指定位置，清除源区域，可撤销。", inputSchema = RegionSchema },
-        new { name = "canvas_add_layer", description = "在当前图层上方创建新图层。", inputSchema = InfoSchema },
-        new { name = "canvas_delete_layer", description = "删除指定图层（可用 canvas_undo 撤销），须明确确认，至少保留一层。", inputSchema = DeleteLayerSchema },
-        new { name = "canvas_move_layer", description = "将图层移动到目标索引（可撤销），索引从底层 0 开始。", inputSchema = MoveLayerSchema },
-        new { name = "canvas_set_layer_visibility", description = "设置指定图层的显示状态（可撤销）。", inputSchema = LayerVisibilitySchema },
-        new { name = "canvas_undo", description = "撤销一步：不传 layer 时按动作先后自动选择图层像素或结构改动（帧与图层的新增、删除、排序、显隐）；传 layer 时只撤销该图层。", inputSchema = CanvasLayerSchema },
-        new { name = "canvas_redo", description = "重做一步：不传 layer 时按动作先后自动选择图层像素或结构改动；传 layer 时只重做该图层。", inputSchema = CanvasLayerSchema },
-        new { name = "canvas_save_copy", description = "将运行中的画布另存为新工程，不覆盖已有文件。", inputSchema = CanvasOutputSchema },
-        new { name = "canvas_open_project", description = "将现有工程打开到未修改的画布窗口；如有未保存修改则拒绝。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\",\"description\":\"现有 .pxproj 文件绝对路径\"}},\"required\":[\"path\"],\"additionalProperties\":false}") },
-        new { name = "canvas_save_project", description = "保存当前工程；未命名画布省略路径时保存到默认产出目录，已有路径的工程将更新原文件。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\",\"description\":\"未命名画布的全新 .pxproj 文件绝对路径\"}},\"additionalProperties\":false}") },
-        new { name = "canvas_save_and_export", description = "保存当前工程并将当前帧导出到新 PNG；请检查返回的 pngExported，导出失败时工程可能已保存。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"project_path\":{\"type\":\"string\",\"description\":\"未命名工程的新 .pxproj 绝对路径\"},\"png_path\":{\"type\":\"string\",\"description\":\"不存在的 PNG 绝对路径\"},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16}},\"additionalProperties\":false}") },
-        new { name = "canvas_export_png", description = "将运行中的画布导出到新的 PNG 文件。", inputSchema = CanvasOutputSchema },
-        new { name = "canvas_export_gif", description = "将当前画布全部帧导出为循环 GIF；可用 palette 指定固定索引色或 use_project_palette 复用工程调色板，省略时自动量化。", inputSchema = CanvasGifSchema() },
-        new { name = "canvas_export_sprite_sheet", description = "将当前画布全部帧按从左到右、从上到下排列为透明 PNG 精灵表；返回布局信息。", inputSchema = SpriteSheetSchema(false) },
-        new { name = "canvas_export_svg", description = "将当前帧的可见图层导出为 SVG 矢量色块（相邻同色像素合并为矩形，透明留空），不随缩放失真。", inputSchema = SvgExportSchema },
-        new { name = "canvas_export_frame_sequence", description = "将全部帧按顺序导出为 PNG 序列（frame-001.png…）到一个新的空目录；用于游戏引擎逐帧素材。", inputSchema = FrameSequenceSchema() },
-        new { name = "canvas_export_presets_list", description = "列出本机共享的导出预设。", inputSchema = InfoSchema },
-        new { name = "canvas_export_presets_put", description = "新增导出预设；替换同名预设须明确传入 overwrite=true。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"png\",\"gif\",\"sheet\"]},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"fps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":60},\"columns\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":64},\"directory\":{\"type\":\"string\",\"description\":\"输出目录绝对路径，空字符串使用默认目录\"},\"overwrite\":{\"type\":\"boolean\"}},\"required\":[\"name\",\"format\"],\"additionalProperties\":false}") },
-        new { name = "canvas_export_presets_delete", description = "删除指定预设；需明确确认。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"name\",\"confirm\"],\"additionalProperties\":false}") },
-        new { name = "canvas_export_with_preset", description = "按已保存的预设导出当前画布到新的文件；GIF 的预设帧率不修改工程帧率。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"additionalProperties\":false}") },
-        new { name = "project_create", description = "创建新的透明画布工程，不覆盖已有文件；省略路径时保存到默认产出目录。", inputSchema = Schema("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512}},\"required\":[\"width\",\"height\"],\"additionalProperties\":false}") },
-        new { name = "project_info", description = "读取磁盘工程的尺寸和图层，不影响打开的窗口。", inputSchema = FileSchema(InfoSchema) },
-        new { name = "project_read_pixels", description = "读取工程文件中指定图层的像素。", inputSchema = FileSchema(ReadSchema) },
-        new { name = "project_paint_pixels", description = "修改工程像素并另存到不存在的新文件，不覆盖源文件。", inputSchema = FilePaintSchema() },
-        new { name = "project_draw_shape", description = "绘制形状并另存为新工程，不覆盖原文件。", inputSchema = FileOutputSchema(ShapeSchema) },
-        new { name = "project_fill", description = "填充工程的连续同色区域并另存。", inputSchema = FileOutputSchema(FillSchema) },
-        new { name = "project_gradient", description = "对工程的连续同色区域绘制线性渐变并另存。", inputSchema = FileOutputSchema(GradientSchema) },
-        new { name = "project_copy_region", description = "复制工程中的矩形区域并另存。", inputSchema = FileOutputSchema(RegionSchema) },
-        new { name = "project_move_region", description = "移动工程中的矩形区域并另存。", inputSchema = FileOutputSchema(RegionSchema) },
-        new { name = "project_add_layer", description = "添加图层并另存为新工程。", inputSchema = FileOutputSchema(InfoSchema) },
-        new { name = "project_delete_layer", description = "删除指定图层并另存，不覆盖原文件。", inputSchema = FileOutputSchema(DeleteLayerSchema) },
-        new { name = "project_move_layer", description = "调整图层顺序并另存。", inputSchema = FileOutputSchema(MoveLayerSchema) },
-        new { name = "project_set_layer_visibility", description = "设置图层显隐并另存。", inputSchema = FileOutputSchema(LayerVisibilitySchema) },
-        new { name = "project_export_png", description = "导出工程可见图层到新的 PNG 文件。", inputSchema = FileExportSchema() },
-        new { name = "project_export_gif", description = "将工程全部帧导出为循环 GIF；可用 palette 指定固定索引色或 use_project_palette 复用工程调色板，省略时自动量化。", inputSchema = GifExportSchema() },
-        new { name = "project_export_sprite_sheet", description = "将工程全部帧导出为透明 PNG 精灵表；返回布局信息。", inputSchema = SpriteSheetSchema(true) },
-    }
-    };
+    private const string CanvasGroup = "pixelcanvas_canvas";
+    private const string DrawGroup = "pixelcanvas_draw";
+    private const string LayersGroup = "pixelcanvas_layers";
+    private const string AnimationGroup = "pixelcanvas_animation";
+    private const string SettingsGroup = "pixelcanvas_settings";
+    private const string FilesGroup = "pixelcanvas_files";
+    private const string ProjectGroup = "pixelcanvas_project";
 
-    // Keep the original names callable for existing clients, while advertising a smaller
-    // set of grouped tools. The schema lookup exposes the exact original contracts.
-    private static JsonArray ToolDefinitions() =>
-        (JsonSerializer.SerializeToNode(LegacyTools(), JsonOptions)!["tools"] as JsonArray)!;
-
-    private static string ToolGroup(string name)
+    private sealed record ToolDefinition(string Name, string Group, string Description, JsonObject InputSchema,
+        string? PipeAction = null, int PipeTimeoutMs = 5000, bool ReturnsImage = false)
     {
-        if (name.StartsWith("project_", StringComparison.Ordinal)) return "pixelcanvas_project";
-        if (name is "open_canvas" or "list_canvases" or "create_artwork" or "canvas_info" or "canvas_resize") return "pixelcanvas_canvas";
-        if (name.Contains("export") || name.Contains("save") || name == "canvas_open_project") return "pixelcanvas_files";
-        if (name.Contains("frame") || name is "canvas_set_playback" or "canvas_set_onion_skin") return "pixelcanvas_animation";
-        if (name.Contains("layer") || name.Contains("selection") || name is "canvas_undo" or "canvas_redo") return "pixelcanvas_layers";
-        if (name.Contains("reference") || name.Contains("view") || name.Contains("options") || name.Contains("palette")) return "pixelcanvas_settings";
-        return "pixelcanvas_draw";
+        public bool IsAvailable => Group == ProjectGroup || OperatingSystem.IsWindows();
+        public object Describe() => new { name = Name, description = Description, inputSchema = InputSchema };
     }
+
+    private static readonly ToolDefinition[] ToolDefinitions =
+    [
+        new("open_canvas", CanvasGroup, "打开画布；reuse_existing=true 时可复用同尺寸未修改的空白窗口，多个候选需指定 process_id；force_new 新建。", Schema("{\"type\":\"object\",\"properties\":{\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"force_new\":{\"type\":\"boolean\"},\"reuse_existing\":{\"type\":\"boolean\"},\"process_id\":{\"type\":\"integer\",\"minimum\":1}},\"additionalProperties\":false}")),
+        new("create_artwork", CanvasGroup, "新开画布或复用未修改的空白画布、建立图层、批量绘画并保存为新工程；失败返回已完成阶段及窗口 ID。", CreateArtworkSchema()),
+        new("list_canvases", CanvasGroup, "列出本机运行中的 PixelCanvas 窗口及进程 ID。", Schema("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}")),
+        new("canvas_info", CanvasGroup, "读取正在运行的画布尺寸、图层和当前图层。", InfoSchema, "info"),
+        new("canvas_select_layer", LayersGroup, "切换当前选中图层，不修改像素。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"layer\"],\"additionalProperties\":false}"), "select_layer"),
+        new("canvas_clear_layer", LayersGroup, "清空指定图层，可撤销；必须显式确认。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\"},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"confirm\"],\"additionalProperties\":false}"), "clear_layer"),
+        new("canvas_resize", CanvasGroup, "调整画布尺寸。建议传 preserve_content=true 保留全部帧和图层（支持 anchor 或 offset_x/offset_y，可用 canvas_undo 撤销）。兼容清空模式已弃用，当前仍默认使用，且须传 confirm=true。新建空白画布请用 open_canvas。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"confirm\":{\"type\":\"boolean\",\"deprecated\":true,\"description\":\"仅兼容清空模式需要\"},\"preserve_content\":{\"type\":\"boolean\",\"description\":\"建议设为 true 以扩边或裁剪并保留全部帧和图层；默认 false 是已弃用的兼容清空模式\"},\"anchor\":{\"type\":\"string\",\"enum\":[\"top_left\",\"top_center\",\"top_right\",\"middle_left\",\"center\",\"middle_right\",\"bottom_left\",\"bottom_center\",\"bottom_right\"],\"description\":\"仅 preserve_content=true 可用，默认 center\"},\"offset_x\":{\"type\":\"integer\",\"minimum\":-1024,\"maximum\":1024,\"description\":\"旧画布原点在新画布中的 X 偏移，需与 offset_y 成对提供\"},\"offset_y\":{\"type\":\"integer\",\"minimum\":-1024,\"maximum\":1024,\"description\":\"旧画布原点在新画布中的 Y 偏移，需与 offset_x 成对提供\"}},\"required\":[\"width\",\"height\"],\"additionalProperties\":false}"), "resize"),
+        new("canvas_selection_get", LayersGroup, "读取界面选区和复制缓存状态。", InfoSchema, "selection_get"),
+        new("canvas_selection_set", LayersGroup, "设置界面矩形选区，或 clear=true 取消选区。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"clear\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"), "selection_set"),
+        new("canvas_selection_copy", LayersGroup, "复制当前界面选区到软件内部缓存。", InfoSchema, "selection_copy"),
+        new("canvas_selection_paste", LayersGroup, "粘贴内部选区缓存，位置和透明像素行为与界面一致。", InfoSchema, "selection_paste"),
+        new("canvas_selection_transform", LayersGroup, "对当前界面选区执行翻转、90°/180° 旋转或最近邻缩放，可撤销。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"operation\":{\"type\":\"string\",\"enum\":[\"flip_h\",\"flip_v\",\"rotate_cw\",\"rotate_ccw\",\"rotate_180\",\"scale\"]},\"width\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":512,\"description\":\"仅 scale 需要\"},\"height\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":512,\"description\":\"仅 scale 需要\"}},\"required\":[\"operation\"],\"additionalProperties\":false}"), "selection_transform"),
+        new("canvas_draw_options_get", SettingsGroup, "读取界面当前工具、颜色、画笔和镜像设置。", InfoSchema, "draw_options_get"),
+        new("canvas_draw_options_set", SettingsGroup, "设置界面工具、颜色、画笔大小、实心形状和镜像；MCP 绘画仍需在调用时明确指定镜像。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"tool\":{\"type\":\"string\",\"enum\":[\"pencil\",\"eraser\",\"eyedropper\",\"fill\",\"line\",\"rectangle\",\"ellipse\",\"selection\",\"gradient\"]},\"color\":{\"type\":\"string\"},\"gradient_end\":{\"type\":\"string\"},\"brush_size\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":32},\"shape_filled\":{\"type\":\"boolean\"},\"mirror_h\":{\"type\":\"boolean\"},\"mirror_v\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"), "draw_options_set"),
+        new("canvas_view_get", SettingsGroup, "读取缩放、滚动、画布位置、网格、沉浸和侧栏状态。", InfoSchema, "view_get"),
+        new("canvas_view_set", SettingsGroup, "设置画布视图；沉浸模式下侧栏设置需先退出沉浸。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"zoom\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":128},\"fit\":{\"type\":\"boolean\"},\"scroll_x\":{\"type\":\"integer\",\"minimum\":0},\"scroll_y\":{\"type\":\"integer\",\"minimum\":0},\"placement\":{\"type\":\"string\",\"enum\":[\"center\",\"top_left\"]},\"grid\":{\"type\":\"boolean\"},\"immersive\":{\"type\":\"boolean\"},\"left_sidebar\":{\"type\":\"boolean\"},\"right_sidebar\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"), "view_set"),
+        new("canvas_preview", SettingsGroup, "读取当前帧可见图层合成后的透明 PNG 预览，不含参考图与网格。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"max_side\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":512}},\"additionalProperties\":false}"), "preview", ReturnsImage: true),
+        new("canvas_add_frame", AnimationGroup, "在当前帧后新增空白帧或复制当前帧并切换。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"copy\":{\"type\":\"boolean\",\"description\":\"true 复制当前帧，默认 false 新增空白帧\"}},\"additionalProperties\":false}"), "add_frame"),
+        new("canvas_batch_frames", AnimationGroup, "一次向末尾追加最多 32 帧，并对每帧批量绘画；全部成功才写入。每帧最多 64 操作，合计最多 256 操作、16384 像素。整批追加可一步撤销。", BatchFramesSchema(), "batch_frames", PipeTimeoutMs: 30_000),
+        new("canvas_select_frame", AnimationGroup, "切换动画帧，索引从 0 开始。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"frame\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"frame\"],\"additionalProperties\":false}"), "select_frame"),
+        new("canvas_move_frame", AnimationGroup, "将动画帧移动到目标位置，索引从 0 开始；当前选中的帧保持选中，排序可撤销。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"frame\":{\"type\":\"integer\",\"minimum\":0},\"target_index\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"frame\",\"target_index\"],\"additionalProperties\":false}"), "move_frame"),
+        new("canvas_set_onion_skin", AnimationGroup, "设置洋葱皮开关；仅影响窗口显示，播放期间暂时隐藏，不进入预览或导出。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"enabled\":{\"type\":\"boolean\"}},\"required\":[\"enabled\"],\"additionalProperties\":false}"), "onion_skin"),
+        new("canvas_delete_frame", AnimationGroup, "删除当前帧，须明确确认且至少保留一帧；删除可用 canvas_undo 撤销。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"confirm\"],\"additionalProperties\":false}"), "delete_frame"),
+        new("canvas_import_frame", AnimationGroup, "从本机绝对路径导入同尺寸 PNG、JPEG 或 BMP 图片作为新帧；alpha 小于 128 变透明，其余变不透明，不保留半透明。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}"), "import_frame"),
+        new("canvas_set_playback", AnimationGroup, "开始或停止动画，可同时设置每秒 1–60 帧。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"playing\":{\"type\":\"boolean\"},\"fps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":60}},\"required\":[\"playing\"],\"additionalProperties\":false}"), "playback"),
+        new("canvas_read_pixels", DrawGroup, "读取当前画布的指定图层区域，最多 4096 像素。", ReadSchema, "read"),
+        new("canvas_pick_composite_color", DrawGroup, "读取当前帧指定坐标的可见图层合成颜色，不包含参考图、网格或洋葱皮。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false}"), "read_composite"),
+        new("canvas_reference_info", SettingsGroup, "读取参考图状态、原始尺寸和加载时的 sourcePath；文件可能已移动、修改或删除，图像为加载时的快照。", InfoSchema, "reference_info"),
+        new("canvas_reference_image", SettingsGroup, "以 PNG 图片读取窗口中已加载的参考图，保留原始内容并限制最长边，供观察或临摹；不读取画布合成图。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"max_side\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":512,\"description\":\"预览最长边像素数，默认 512\"}},\"additionalProperties\":false}"), "reference_image", ReturnsImage: true),
+        new("canvas_reference_load", SettingsGroup, "从本机绝对路径加载 PNG、JPEG、BMP 或 GIF 参考图，不修改画布。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}"), "reference_load"),
+        new("canvas_reference_settings", SettingsGroup, "设置参考图显示状态和不透明度百分比，至少传一个参数。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"visible\":{\"type\":\"boolean\"},\"opacity\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100}},\"additionalProperties\":false}"), "reference_settings"),
+        new("canvas_reference_clear", SettingsGroup, "移除已加载的参考图，不修改画布。", InfoSchema, "reference_clear"),
+        new("canvas_paint_pixels", DrawGroup, "在运行中的画布批量绘制像素，一次调用对应一步撤销。", PaintSchema, "paint"),
+        new("canvas_replace_color", DrawGroup, "替换当前帧指定图层中匹配的全部颜色，可撤销；支持 transparent。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\"},\"from_color\":{\"type\":\"string\"},\"to_color\":{\"type\":\"string\"}},\"required\":[\"from_color\",\"to_color\"],\"additionalProperties\":false}"), "replace_color"),
+        new("canvas_palette_get", SettingsGroup, "读取当前工程调色板。", InfoSchema, "palette_get"),
+        new("canvas_palette_set", SettingsGroup, "替换当前工程调色板；不改变画布像素。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"colors\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":1024,\"items\":{\"type\":\"string\"}}},\"required\":[\"colors\"],\"additionalProperties\":false}"), "palette_set"),
+        new("canvas_palette_load", SettingsGroup, "从 .pxpal、.hex（Lospec）或 .gpl（GIMP）文件加载调色板，不改变画布像素。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}"), "palette_load"),
+        new("canvas_palette_save", FilesGroup, "将调色板保存到新的 .pxpal、.hex 或 .gpl 文件（默认 .pxpal），不覆盖已有文件。", CanvasOutputSchema, "palette_save"),
+        new("canvas_batch_paint", DrawGroup, "依次批量绘制像素、形状、填充或渐变；全部成功才生效，每个受影响图层各一步撤销。最多64个操作，合计16384个像素。", BatchSchema, "batch_paint", PipeTimeoutMs: 30_000),
+        new("canvas_draw_shape", DrawGroup, "在运行中的画布绘制直线、空心/实心矩形或椭圆，可撤销。", ShapeSchema, "shape"),
+        new("canvas_fill", DrawGroup, "填充起点所在的四连通同色区域，可撤销。", FillSchema, "fill"),
+        new("canvas_gradient", DrawGroup, "在起点所在的四连通同色区域绘制线性渐变，可撤销。", GradientSchema, "gradient"),
+        new("canvas_copy_region", DrawGroup, "复制当前图层矩形区域到指定位置；透明像素不覆盖目标，可撤销。", RegionSchema, "copy_region"),
+        new("canvas_move_region", DrawGroup, "移动当前图层矩形区域到指定位置，清除源区域，可撤销。", RegionSchema, "move_region"),
+        new("canvas_add_layer", LayersGroup, "在当前图层上方创建新图层。", InfoSchema, "add_layer"),
+        new("canvas_rename_layer", LayersGroup, "重命名指定图层（可用 canvas_undo 撤销）。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\",\"description\":\"从 0 开始，默认为当前图层\"},\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},\"required\":[\"name\"],\"additionalProperties\":false}"), "rename_layer"),
+        new("canvas_duplicate_layer", LayersGroup, "复制指定图层到其上方（可用 canvas_undo 撤销）。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"layer\":{\"type\":\"integer\",\"description\":\"从 0 开始，默认为当前图层\"},\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},\"additionalProperties\":false}"), "duplicate_layer"),
+        new("canvas_merge_layer_down", LayersGroup, "将指定可见图层向下合并到下方可见图层（可用 canvas_undo 撤销）。", CanvasLayerSchema, "merge_layer_down"),
+        new("canvas_delete_layer", LayersGroup, "删除指定图层（可用 canvas_undo 撤销），须明确确认，至少保留一层。", DeleteLayerSchema, "delete_layer"),
+        new("canvas_move_layer", LayersGroup, "将图层移动到目标索引（可撤销），索引从底层 0 开始。", MoveLayerSchema, "move_layer"),
+        new("canvas_set_layer_visibility", LayersGroup, "设置指定图层的显示状态（可撤销）。", LayerVisibilitySchema, "layer_visibility"),
+        new("canvas_undo", LayersGroup, "撤销一步：不传 layer 时按动作先后自动选择图层像素或结构改动（帧与图层的新增、删除、排序、显隐）；传 layer 时只撤销该图层。", CanvasLayerSchema, "undo"),
+        new("canvas_redo", LayersGroup, "重做一步：不传 layer 时按动作先后自动选择图层像素或结构改动；传 layer 时只重做该图层。", CanvasLayerSchema, "redo"),
+        new("canvas_save_copy", FilesGroup, "将运行中的画布另存为新工程，不覆盖已有文件。", CanvasOutputSchema, "save_copy"),
+        new("canvas_open_project", FilesGroup, "将现有工程打开到未修改的画布窗口；如有未保存修改则拒绝。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\",\"description\":\"现有 .pxproj 文件绝对路径\"}},\"required\":[\"path\"],\"additionalProperties\":false}"), "open_project"),
+        new("canvas_save_project", FilesGroup, "保存当前工程；未命名画布省略路径时保存到默认产出目录，已有路径的工程将更新原文件。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\",\"description\":\"未命名画布的全新 .pxproj 文件绝对路径\"}},\"additionalProperties\":false}"), "save_project"),
+        new("canvas_save_and_export", FilesGroup, "保存当前工程并将当前帧导出到新 PNG；请检查返回的 pngExported，导出失败时工程可能已保存。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"project_path\":{\"type\":\"string\",\"description\":\"未命名工程的新 .pxproj 绝对路径\"},\"png_path\":{\"type\":\"string\",\"description\":\"不存在的 PNG 绝对路径\"},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16}},\"additionalProperties\":false}"), "save_export", PipeTimeoutMs: 30_000),
+        new("canvas_export_png", FilesGroup, "将运行中的画布导出到新的 PNG 文件。", CanvasOutputSchema, "export"),
+        new("canvas_export_gif", FilesGroup, "将当前画布全部帧导出为循环 GIF；可用 palette 指定固定索引色或 use_project_palette 复用工程调色板，省略时自动量化。", CanvasGifSchema(), "export_gif", PipeTimeoutMs: 30_000),
+        new("canvas_export_sprite_sheet", FilesGroup, "将当前画布全部帧按从左到右、从上到下排列为透明 PNG 精灵表；返回布局信息。", SpriteSheetSchema(false), "export_sprite_sheet", PipeTimeoutMs: 30_000),
+        new("canvas_export_svg", FilesGroup, "将当前帧的可见图层导出为 SVG 矢量色块（相邻同色像素合并为矩形，透明留空），不随缩放失真。", SvgExportSchema, "export_svg"),
+        new("canvas_export_frame_sequence", FilesGroup, "将全部帧按顺序导出为 PNG 序列（frame-001.png…）到一个新的空目录；用于游戏引擎逐帧素材。", FrameSequenceSchema(), "export_frames", PipeTimeoutMs: 30_000),
+        new("canvas_export_presets_list", FilesGroup, "列出本机共享的导出预设。", InfoSchema, "presets_list"),
+        new("canvas_export_presets_put", FilesGroup, "新增导出预设；替换同名预设须明确传入 overwrite=true。", Schema("""
+            {"type":"object","properties":{"process_id":{"type":"integer"},"name":{"type":"string"},"format":{"type":"string","enum":["png","gif","sheet"]},"scale":{"type":"integer","minimum":1,"maximum":16},"fps":{"type":"integer","minimum":1,"maximum":60},"columns":{"type":"integer","minimum":1,"maximum":64},"directory":{"type":"string","description":"输出目录绝对路径，空字符串使用默认目录"},"metadata":{"type":"boolean","description":"精灵表预设是否同时输出 .png.json 帧布局"},"overwrite":{"type":"boolean"}},"required":["name","format"],"additionalProperties":false}
+            """), "presets_put"),
+        new("canvas_export_presets_delete", FilesGroup, "删除指定预设；需明确确认。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"name\",\"confirm\"],\"additionalProperties\":false}"), "presets_delete"),
+        new("canvas_export_with_preset", FilesGroup, "按已保存的预设导出当前画布到新的文件；GIF 的预设帧率不修改工程帧率。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"additionalProperties\":false}"), "export_preset", PipeTimeoutMs: 30_000),
+        new("project_create", ProjectGroup, "创建新的透明画布工程，不覆盖已有文件；省略路径时保存到默认产出目录。", Schema("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512}},\"required\":[\"width\",\"height\"],\"additionalProperties\":false}")),
+        new("project_resize", ProjectGroup, "无损扩边或裁剪磁盘工程的全部帧与图层并另存为新工程，不覆盖原文件。", Schema("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"工程文件的绝对路径（.pxproj）\"},\"output_path\":{\"type\":\"string\",\"description\":\"不存在的新 .pxproj 绝对路径；省略时自动生成\"},\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"anchor\":{\"type\":\"string\",\"enum\":[\"top_left\",\"top_center\",\"top_right\",\"middle_left\",\"center\",\"middle_right\",\"bottom_left\",\"bottom_center\",\"bottom_right\"],\"description\":\"内容对齐锚点，默认 center\"},\"offset_x\":{\"type\":\"integer\",\"minimum\":-1024,\"maximum\":1024,\"description\":\"旧画布原点在新画布中的 X 偏移，需与 offset_y 成对提供\"},\"offset_y\":{\"type\":\"integer\",\"minimum\":-1024,\"maximum\":1024,\"description\":\"旧画布原点在新画布中的 Y 偏移，需与 offset_x 成对提供\"}},\"required\":[\"path\",\"width\",\"height\"],\"additionalProperties\":false}")),
+        new("project_info", ProjectGroup, "读取磁盘工程的尺寸和图层，不影响打开的窗口。", FileSchema(InfoSchema)),
+        new("project_read_pixels", ProjectGroup, "读取工程文件中指定图层的像素。", FileSchema(ReadSchema)),
+        new("project_paint_pixels", ProjectGroup, "修改工程像素并另存到不存在的新文件，不覆盖源文件。", FilePaintSchema()),
+        new("project_draw_shape", ProjectGroup, "绘制形状并另存为新工程，不覆盖原文件。", FileOutputSchema(ShapeSchema)),
+        new("project_fill", ProjectGroup, "填充工程的连续同色区域并另存。", FileOutputSchema(FillSchema)),
+        new("project_gradient", ProjectGroup, "对工程的连续同色区域绘制线性渐变并另存。", FileOutputSchema(GradientSchema)),
+        new("project_copy_region", ProjectGroup, "复制工程中的矩形区域并另存。", FileOutputSchema(RegionSchema)),
+        new("project_move_region", ProjectGroup, "移动工程中的矩形区域并另存。", FileOutputSchema(RegionSchema)),
+        new("project_add_layer", ProjectGroup, "添加图层并另存为新工程。", FileOutputSchema(InfoSchema)),
+        new("project_delete_layer", ProjectGroup, "删除指定图层并另存，不覆盖原文件。", FileOutputSchema(DeleteLayerSchema)),
+        new("project_move_layer", ProjectGroup, "调整图层顺序并另存。", FileOutputSchema(MoveLayerSchema)),
+        new("project_set_layer_visibility", ProjectGroup, "设置图层显隐并另存。", FileOutputSchema(LayerVisibilitySchema)),
+        new("project_export_png", ProjectGroup, "导出工程可见图层到新的 PNG 文件。", FileExportSchema()),
+        new("project_export_gif", ProjectGroup, "将工程全部帧导出为循环 GIF；可用 palette 指定固定索引色或 use_project_palette 复用工程调色板，省略时自动量化。", GifExportSchema()),
+        new("project_export_sprite_sheet", ProjectGroup, "将工程全部帧导出为透明 PNG 精灵表；返回布局信息。", SpriteSheetSchema(true)),
+    ];
+
+    private static readonly Dictionary<string, ToolDefinition> ToolsByName =
+        ToolDefinitions.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
 
     private static (string Hint, string Example) GroupGuide(string group) => group switch
     {
-        "pixelcanvas_canvas" => ("窗口与画布：打开、复用、列出窗口，读取或调整画布尺寸。", "示例：open_canvas 打开画布；canvas_info 读当前尺寸与帧数。"),
-        "pixelcanvas_layers" => ("图层、选区与撤销：增删图层、调序、显隐、选区复制粘贴、撤销重做。", "示例：canvas_add_layer 新建图层；canvas_undo 撤销上一步。"),
-        "pixelcanvas_settings" => ("视图与外观：缩放/滚动、网格、参考图、工具选项、调色板。", "示例：canvas_view_set 设缩放；canvas_palette_set 换调色板。"),
-        "pixelcanvas_animation" => ("动画帧：新增/复制/删除/排序/导入帧，播放与洋葱皮。", "示例：canvas_add_frame 加帧；canvas_set_playback 播放。"),
-        "pixelcanvas_draw" => ("绘制与读像素：像素、形状、填充、渐变、区域复制移动。", "示例：canvas_batch_paint 批量画；canvas_read_pixels 读像素。"),
-        "pixelcanvas_files" => ("保存与导出：PNG、GIF、SVG、精灵表、序列帧、导出预设。", "示例：canvas_export_gif 导出动图；canvas_save_project 保存工程。"),
-        "pixelcanvas_project" => ("磁盘 .pxproj 工程：不依赖窗口，读取、修改另存、导出。", "示例：project_info 读工程；project_export_png 直接导出。"),
+        CanvasGroup => ("窗口与画布：打开、复用、列出窗口，读取或调整画布尺寸。", "示例：open_canvas 打开画布；canvas_info 读当前尺寸与帧数。"),
+        LayersGroup => ("图层、选区与撤销：增删图层、调序、显隐、选区复制粘贴、撤销重做。", "示例：canvas_add_layer 新建图层；canvas_undo 撤销上一步。"),
+        SettingsGroup => ("视图与外观：缩放/滚动、网格、参考图、工具选项、调色板。", "示例：canvas_view_set 设缩放；canvas_palette_set 换调色板。"),
+        AnimationGroup => ("动画帧：新增/复制/删除/排序/导入帧，播放与洋葱皮。", "示例：canvas_add_frame 加帧；canvas_set_playback 播放。"),
+        DrawGroup => ("绘制与读像素：像素、形状、填充、渐变、区域复制移动。", "示例：canvas_batch_paint 批量画；canvas_read_pixels 读像素。"),
+        FilesGroup => ("保存与导出：PNG、GIF、SVG、精灵表、序列帧、导出预设。", "示例：canvas_export_gif 导出动图；canvas_save_project 保存工程。"),
+        ProjectGroup => ("磁盘 .pxproj 工程：不依赖窗口，读取、修改另存、导出。", "示例：project_info 读工程；project_export_png 直接导出。"),
         _ => ("", "")
     };
 
-    private static bool IsLiveCanvasAction(string name) => ToolGroup(name) != "pixelcanvas_project";
-
-    // 非 Windows 没有实时画布宿主，只暴露可直接操作 .pxproj 的工程动作。
-    private static JsonObject[] AvailableDefinitions()
-        => ToolDefinitions().Select(node => (JsonObject)node!)
-            .Where(d => OperatingSystem.IsWindows() || !IsLiveCanvasAction(d["name"]!.GetValue<string>()))
-            .ToArray();
-
     internal static object ListTools()
     {
-        var definitions = AvailableDefinitions();
-        var tools = definitions.GroupBy(d => ToolGroup(d["name"]!.GetValue<string>()))
+        var definitions = ToolDefinitions.Where(tool => tool.IsAvailable).ToArray();
+        var tools = definitions.GroupBy(tool => tool.Group)
             .Select(group =>
             {
                 var guide = GroupGuide(group.Key);
-                var names = group.Select(d => d["name"]!.GetValue<string>()).ToArray();
+                var names = group.Select(tool => tool.Name).ToArray();
                 return new
                 {
                     name = group.Key,
@@ -313,8 +313,8 @@ public static class McpBridge
             {
                 ["type"] = "object", ["properties"] = new JsonObject
                 {
-                    ["action"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(definitions.Select(d => (JsonNode?)JsonValue.Create(d["name"]!.GetValue<string>())).ToArray()) },
-                    ["actions"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 32, ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(definitions.Select(d => (JsonNode?)JsonValue.Create(d["name"]!.GetValue<string>())).ToArray()) } }
+                    ["action"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(definitions.Select(tool => (JsonNode?)JsonValue.Create(tool.Name)).ToArray()) },
+                    ["actions"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 32, ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(definitions.Select(tool => (JsonNode?)JsonValue.Create(tool.Name)).ToArray()) } }
                 },
                 ["oneOf"] = new JsonArray(new JsonObject { ["required"] = new JsonArray("action") }, new JsonObject { ["required"] = new JsonArray("actions") }), ["additionalProperties"] = false
             }
@@ -375,23 +375,20 @@ public static class McpBridge
         };
     }
 
-    private static string ResolveAction(string? tool, string requested)
+    private static ToolDefinition ResolveAction(string? group, string requested)
     {
         if (string.IsNullOrWhiteSpace(requested)) throw new ArgumentException("action 不能为空。");
-        var definitions = ToolDefinitions().Select(node => (JsonObject)node!).ToArray();
-        var names = definitions.Select(d => d["name"]!.GetValue<string>()).ToArray();
-
-        string? exact = names.FirstOrDefault(n => string.Equals(n, requested, StringComparison.OrdinalIgnoreCase));
-        if (exact is not null) return tool is null ? exact : EnsureGroup(tool, exact);
+        var exact = ToolDefinitions.FirstOrDefault(tool => string.Equals(tool.Name, requested, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return EnsureGroup(group, exact);
 
         // 容忍省略 canvas_ / project_ 前缀的写法；唯一匹配时直接放行，多义时要求带前缀。
         string trimmed = requested.Trim();
-        var aliases = names.Where(n => n.EndsWith("_" + trimmed, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (aliases.Length == 1) return tool is null ? aliases[0] : EnsureGroup(tool, aliases[0]);
+        var aliases = ToolDefinitions.Where(tool => tool.Name.EndsWith("_" + trimmed, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (aliases.Length == 1) return EnsureGroup(group, aliases[0]);
         if (aliases.Length > 1)
-            throw new ArgumentException($"动作 {requested} 有多个候选：{string.Join("、", aliases)}；请带完整前缀，或先调用 pixelcanvas_tool_info。");
+            throw new ArgumentException($"动作 {requested} 有多个候选：{string.Join("、", aliases.Select(tool => tool.Name))}；请带完整前缀，或先调用 pixelcanvas_tool_info。");
 
-        var closest = names.Select(n => (Name: n, Distance: EditDistance(n, trimmed)))
+        var closest = ToolDefinitions.Select(tool => (tool.Name, Distance: EditDistance(tool.Name, trimmed)))
             .Where(x => x.Distance <= Math.Max(2, trimmed.Length / 3))
             .OrderBy(x => x.Distance).ThenBy(x => x.Name, StringComparer.Ordinal)
             .Take(3).Select(x => x.Name).ToArray();
@@ -399,10 +396,18 @@ public static class McpBridge
         throw new ArgumentException($"未知动作 {requested}。{hint}");
     }
 
-    private static string EnsureGroup(string tool, string action)
+    private static ToolDefinition EnsureGroup(string? group, ToolDefinition action)
     {
-        string group = ToolGroup(action);
-        return group == tool ? action : throw new ArgumentException($"动作 {action} 属于 {group}，请改用 {group} 调用。");
+        if (group is null || group == action.Group) return action;
+        throw new ArgumentException($"动作 {action.Name} 属于 {action.Group}，请改用 {action.Group} 调用。");
+    }
+
+    private static object DescribeAction(string name)
+    {
+        var action = ResolveAction(null, name);
+        if (!action.IsAvailable)
+            throw new ArgumentException($"动作 {action.Name} 需要实时画布窗口，仅支持 Windows；当前平台可用 project_* 动作。");
+        return action.Describe();
     }
 
     private static int EditDistance(string left, string right)
@@ -435,35 +440,33 @@ public static class McpBridge
                 {
                     if (args.ContainsKey("action") || args["actions"] is not JsonArray actions || actions.Count is < 1 or > 32)
                         throw new ArgumentException("请提供 action 或 1–32 个 actions，不能同时提供。");
-                    var definitions = AvailableDefinitions();
-                    var result = new JsonArray();
+                    var result = new List<object>(actions.Count);
                     foreach (var item in actions)
                     {
                         if (item is not JsonValue value || !value.TryGetValue<string>(out string? action) || string.IsNullOrEmpty(action))
                             throw new ArgumentException("actions 必须包含有效的操作名称。");
-                        string resolved = ResolveAction(null, action);
-                        var matched = definitions.FirstOrDefault(d => d["name"]!.GetValue<string>() == resolved)
-                            ?? throw new ArgumentException($"动作 {resolved} 需要实时画布窗口，仅支持 Windows；当前平台可用 project_* 动作。");
-                        result.Add(matched.DeepClone());
+                        result.Add(DescribeAction(action));
                     }
-                    return new { content = new[] { new { type = "text", text = result.ToJsonString(JsonOptions) } }, isError = false };
+                    return new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(result, JsonOptions) } }, isError = false };
                 }
-                string operation = ResolveAction(null, McpCanvas.Text(args, "action"));
-                var definition = AvailableDefinitions().FirstOrDefault(d => d["name"]!.GetValue<string>() == operation)
-                    ?? throw new ArgumentException($"动作 {operation} 需要实时画布窗口，仅支持 Windows；当前平台可用 project_* 动作。");
-                return new { content = new[] { new { type = "text", text = definition.ToJsonString(JsonOptions) } }, isError = false };
+                var info = DescribeAction(McpCanvas.Text(args, "action"));
+                return new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(info, JsonOptions) } }, isError = false };
             }
+            ToolDefinition definition;
             if (name.StartsWith("pixelcanvas_", StringComparison.Ordinal))
             {
-                string operation = ResolveAction(name, McpCanvas.Text(args, "action"));
+                definition = ResolveAction(name, McpCanvas.Text(args, "action"));
                 args = args["arguments"] as JsonObject ?? throw new ArgumentException("arguments 必须是对象。");
-                name = operation;
             }
+            else if (ToolsByName.TryGetValue(name, out var direct)) definition = direct;
+            else throw new ArgumentException("未知工具。");
+
+            name = definition.Name;
             object data;
             if (name == "open_canvas") data = await OpenCanvasAsync(args).ConfigureAwait(false);
             else if (name == "create_artwork") data = await CreateArtworkAsync(args).ConfigureAwait(false);
             else if (name == "list_canvases") data = await ListCanvasesAsync().ConfigureAwait(false);
-            else if (name.StartsWith("canvas_", StringComparison.Ordinal))
+            else if (definition.PipeAction is string action)
             {
                 int id = McpCanvas.Number(args, "process_id");
                 if (id < 0)
@@ -472,18 +475,17 @@ public static class McpBridge
                     if (instances.Count != 1) throw new ArgumentException("请先调用 list_canvases，并指定 process_id。");
                     id = instances[0];
                 }
-                string action = name switch { "canvas_info" => "info", "canvas_select_layer" => "select_layer", "canvas_clear_layer" => "clear_layer", "canvas_resize" => "resize", "canvas_selection_get" => "selection_get", "canvas_selection_set" => "selection_set", "canvas_selection_copy" => "selection_copy", "canvas_selection_paste" => "selection_paste", "canvas_draw_options_get" => "draw_options_get", "canvas_draw_options_set" => "draw_options_set", "canvas_view_get" => "view_get", "canvas_view_set" => "view_set", "canvas_preview" => "preview", "canvas_batch_frames" => "batch_frames", "canvas_add_frame" => "add_frame", "canvas_select_frame" => "select_frame", "canvas_move_frame" => "move_frame", "canvas_set_onion_skin" => "onion_skin", "canvas_delete_frame" => "delete_frame", "canvas_import_frame" => "import_frame", "canvas_set_playback" => "playback", "canvas_read_pixels" => "read", "canvas_pick_composite_color" => "read_composite", "canvas_reference_info" => "reference_info", "canvas_reference_load" => "reference_load", "canvas_reference_settings" => "reference_settings", "canvas_reference_clear" => "reference_clear", "canvas_reference_image" => "reference_image", "canvas_paint_pixels" => "paint", "canvas_replace_color" => "replace_color", "canvas_palette_get" => "palette_get", "canvas_palette_set" => "palette_set", "canvas_palette_load" => "palette_load", "canvas_palette_save" => "palette_save", "canvas_batch_paint" => "batch_paint", "canvas_draw_shape" => "shape", "canvas_fill" => "fill", "canvas_gradient" => "gradient", "canvas_copy_region" => "copy_region", "canvas_move_region" => "move_region", "canvas_add_layer" => "add_layer", "canvas_delete_layer" => "delete_layer", "canvas_move_layer" => "move_layer", "canvas_set_layer_visibility" => "layer_visibility", "canvas_undo" => "undo", "canvas_redo" => "redo", "canvas_save_copy" => "save_copy", "canvas_open_project" => "open_project", "canvas_save_project" => "save_project", "canvas_save_and_export" => "save_export", "canvas_export_presets_list" => "presets_list", "canvas_export_presets_put" => "presets_put", "canvas_export_presets_delete" => "presets_delete", "canvas_export_with_preset" => "export_preset", "canvas_export_png" => "export", "canvas_export_gif" => "export_gif", "canvas_export_sprite_sheet" => "export_sprite_sheet", "canvas_export_svg" => "export_svg", "canvas_export_frame_sequence" => "export_frames", _ => throw new ArgumentException("未知工具。") };
-                var reply = await CallCanvasAsync(id, action, args, name is "canvas_batch_paint" or "canvas_batch_frames" or "canvas_save_and_export" or "canvas_export_gif" or "canvas_export_sprite_sheet" or "canvas_export_frame_sequence" or "canvas_export_with_preset" ? 30000 : 5000).ConfigureAwait(false);
+                var reply = await CallCanvasAsync(id, action, args, definition.PipeTimeoutMs).ConfigureAwait(false);
                 if (reply["ok"]?.GetValue<bool>() != true) throw new InvalidOperationException(reply["error"]?.GetValue<string>() ?? "画布操作失败。");
                 data = reply["data"]?.DeepClone() ?? new JsonObject();
-                if (name is "canvas_reference_image" or "canvas_preview" && data is JsonObject reference)
+                if (definition.ReturnsImage && data is JsonObject reference)
                 {
                     string imageData = McpCanvas.Text(reference, "imageBase64");
                     reference.Remove("imageBase64");
                     return new { content = new object[] { new { type = "text", text = reference.ToJsonString(JsonOptions) }, new { type = "image", mimeType = "image/png", data = imageData } }, isError = false };
                 }
             }
-            else if (name.StartsWith("project_", StringComparison.Ordinal)) data = FileOperation(name, args);
+            else if (definition.Group == ProjectGroup) data = FileOperation(name, args);
             else throw new ArgumentException("未知工具。");
             return new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(data, JsonOptions) } }, isError = false };
         }
@@ -511,6 +513,7 @@ public static class McpBridge
         return name switch
         {
             "project_info" => new { width = project.Grid.Width, height = project.Grid.Height, activeLayer = project.ActiveLayer, frameCount = project.Frames.Count, activeFrame = project.ActiveFrame, fps = project.FramesPerSecond, layers = project.Layers.Select((l, i) => new { index = i, name = l.Name, visible = l.Visible }).ToArray() },
+            "project_resize" => ResizeFile(path, args, project),
             "project_read_pixels" => McpCanvas.Read(args, project.Layers, project.ActiveLayer),
             "project_paint_pixels" => PaintFile(path, args, project),
             "project_draw_shape" => ShapeFile(path, args, project),
@@ -535,6 +538,28 @@ public static class McpBridge
         bool changed = McpCanvas.Paint(args, project.Layers, project.ActiveLayer);
         SaveFile(output, project, project.ActiveLayer);
         return new { changed, path = output };
+    }
+
+    private static object ResizeFile(string path, JsonObject args, ProjectFile.LoadResult project)
+    {
+        var (width, height) = McpCanvas.ResizeDimensions(args);
+        var (offsetX, offsetY, anchorName) = McpCanvas.ResizePlacement(args, project.Grid, width, height);
+        string output = McpCanvas.NewPath(args, "output_path", ".pxproj", path, project.Frames.Count > 1);
+        var resized = CanvasResize.ResizeFrames(project.Frames, width, height, offsetX, offsetY);
+        var activeLayers = resized[project.ActiveFrame].Layers;
+        int activeLayer = resized[project.ActiveFrame].ActiveLayer;
+        ProjectFile.Save(output, activeLayers, activeLayer, project.Palette, overwrite: false,
+            frames: resized, activeFrame: project.ActiveFrame, framesPerSecond: project.FramesPerSecond);
+        bool changed = width != project.Grid.Width || height != project.Grid.Height || offsetX != 0 || offsetY != 0;
+        return new
+        {
+            path = output,
+            changed,
+            offsetX,
+            offsetY,
+            anchor = anchorName,
+            canvas = McpCanvas.Info(activeLayers, activeLayer, resized.Count, project.ActiveFrame, project.FramesPerSecond, false)
+        };
     }
 
     private static object ShapeFile(string path, JsonObject args, ProjectFile.LoadResult project)
@@ -610,13 +635,13 @@ public static class McpBridge
     {
         string output = McpCanvas.NewPath(args, "output_path", ".png", animation: true);
         int columns = McpCanvas.Number(args, "columns", (int)Math.Ceiling(Math.Sqrt(project.Frames.Count)));
-        var layout = SpriteSheetExport.Save(output, project.Frames, columns, McpCanvas.Number(args, "scale", 1));
-        return new { path = output, layout = layout.ToData(), order = "row-major" };
+        bool metadata = args["metadata"]?.GetValue<bool>() == true;
+        var layout = SpriteSheetExport.Save(output, project.Frames, columns, McpCanvas.Number(args, "scale", 1), writeMetadata: metadata, fps: project.FramesPerSecond);
+        return new { path = output, layout = layout.ToData(), order = "row-major", metadataPath = layout.MetadataPath };
     }
 
     private static void SaveFile(string output, ProjectFile.LoadResult project, int activeLayer)
     {
-        project.Frames[project.ActiveFrame].Layers = project.Layers;
         project.Frames[project.ActiveFrame].ActiveLayer = activeLayer;
         ProjectFile.Save(output, project.Layers, activeLayer, project.Palette, overwrite: false,
             frames: project.Frames, activeFrame: project.ActiveFrame, framesPerSecond: project.FramesPerSecond);

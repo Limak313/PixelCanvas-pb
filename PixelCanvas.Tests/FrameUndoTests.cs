@@ -162,4 +162,30 @@ public class FrameUndoTests
             Assert.Equal(3, FrameCount(form));
         });
     }
+
+    [Fact]
+    public void SaveAfterFrameSwitch_PersistsEachFramesActiveLayer()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var dir = new TempDir();
+            using var form = new MainForm(4, 4);
+            Call(form, "add_layer", new { });
+            Paint(form, 0, 0, "#FF0000");
+            Call(form, "add_frame", new { copy = true });
+            Call(form, "select_layer", new { layer = 0 });
+            Paint(form, 1, 1, "#00FF00");
+            Call(form, "select_frame", new { frame = 0 });
+
+            string path = dir.File("animation.pxproj");
+            Call(form, "save_project", new { path });
+            var project = ProjectFile.TryLoad(path, out string error);
+            Assert.True(project is not null, error);
+            Assert.Equal(0, project.ActiveFrame);
+            Assert.Equal(1, project.Frames[0].ActiveLayer);
+            Assert.Equal(0, project.Frames[1].ActiveLayer);
+            Assert.Equal(Argb.FromRgb(0xFF0000), project.Frames[0].Layers[1].Grid.Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0x00FF00), project.Frames[1].Layers[0].Grid.Get(1, 1));
+        });
+    }
 }

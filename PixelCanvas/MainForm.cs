@@ -21,9 +21,20 @@ public sealed partial class MainForm : Form
     private NumericUpDown _referenceOpacity = null!;
     private ComboBox _sizeCombo = null!;
     private Label _sizeLabel = null!;
+    private Button _resizeCanvasButton = null!;
+    private bool _updatingSize;
     private NumericUpDown _brushSize = null!;
+    private CheckBox _shapeFilledCheck = null!;
     private CheckBox _mirrorHCheck = null!, _mirrorVCheck = null!, _gridCheck = null!;
     private Button _undoButton = null!, _redoButton = null!;
+    private Button _copyButton = null!, _cutButton = null!, _deleteSelectionButton = null!, _deselectButton = null!;
+    private Button _flipHButton = null!, _flipVButton = null!, _rotateCcwButton = null!, _rotateCwButton = null!, _rotate180Button = null!, _scaleSelectionButton = null!;
+    private Button _mergeDownButton = null!;
+    private Button _openButton = null!, _recentButton = null!;
+    private ContextMenuStrip? _recentMenu;
+    private Action<bool> _setLeftVisible = null!, _setRightVisible = null!, _setBottomVisible = null!;
+    private readonly string? _initialProjectPath;
+    private readonly string? _preferencesRoot;
     private readonly ToolTip _toolTip = new();
     private readonly Dictionary<ToolKind, Button> _toolButtons = new();
     private FlowLayoutPanel _paletteFlow = null!;
@@ -32,6 +43,7 @@ public sealed partial class MainForm : Form
     private ComboBox _scaleCombo = null!;
     private ComboBox _placementCombo = null!;
     private Label? _statusText, _statusHint;
+    private readonly System.Windows.Forms.Timer _alphaNoticeTimer = new() { Interval = 6500 };
     private Panel _gradientPreview = null!;
     private Bitmap? _brandIcon;
     private SidebarWheelFilter? _sidebarWheelFilter;
@@ -39,14 +51,19 @@ public sealed partial class MainForm : Form
     private static readonly int[] PresetSizes = { 8, 16, 32, 64, 128, 256, 512 };
     private static readonly int[] ExportScales = { 1, 2, 4, 8, 16 };
 
-    public MainForm(int width = 32, int height = 32)
+    public MainForm(int width = 32, int height = 32, string? initialProjectPath = null)
+        : this(width, height, initialProjectPath, preferencesRoot: null)
     {
-        _grid = new PixelGrid(width, height);
+    }
+
+    internal MainForm(int width, int height, string? initialProjectPath, string? preferencesRoot, string? recoveryDirectory = null)
+    {
+        _initialProjectPath = string.IsNullOrWhiteSpace(initialProjectPath) ? null : initialProjectPath;
+        _preferencesRoot = string.IsNullOrWhiteSpace(preferencesRoot) ? null : preferencesRoot;
+        _recoveryDirectory = recoveryDirectory ?? AppPaths.RecoveryRoot;
         _palette = new List<string>(Palettes.Db32);
         _currentColor = Argb.FromRgb(0x000000);
-        _layers.Add(new Layer(UiText.DefaultLayerName(1), _grid));
-        _layers[0].SetHistoryBudget(_historyBudget);
-        _frames.Add(new AnimationFrame(_layers));
+        _frames.Add(CreateBlankFrame(width, height));
 
         Text = TitleText();
         ClientSize = new Size(1280, 720);
@@ -67,10 +84,15 @@ public sealed partial class MainForm : Form
         RefreshLayerList();
         RebuildPaletteUi();
         UpdateUndoButtons();
+        UpdateSelectionButtons();
         RestoreSizeSelection();
         SetTool(ToolKind.Pencil);
+        Move += (_, _) => TrackNormalWindowBounds();
+        ResizeEnd += (_, _) => TrackNormalWindowBounds();
+        SizeChanged += (_, _) => TrackNormalWindowBounds();
+        if (_preferencesRoot is not null) LoadAndApplyPreferences();
         _updatePreferences = UpdatePreferencesFile.Load(AppPaths.LocalAppDataRoot);
-        _autosaveTimer.Tick += (_, _) => { SaveRecovery(); };
+        _autosaveTimer.Tick += async (_, _) => await AutosaveAsync();
     }
 
     private string TitleText() =>
@@ -80,6 +102,7 @@ public sealed partial class MainForm : Form
 
     private void SetDirty()
     {
+        _editRevision++;
         _timeline?.InvalidateSelected();
         if (_dirty) return;
         _dirty = true;
@@ -105,8 +128,8 @@ public sealed partial class MainForm : Form
             Dock = DockStyle.Fill,
             AutoScroll = true,
         };
-        _canvas = new CanvasControl(_grid);
-        _canvas.Layers = _layers;
+        _canvas = new CanvasControl(ActiveGrid);
+        _canvas.Layers = ActiveLayers;
         _canvasPanel.Controls.Add(_canvas);
         _canvasPanel.Resize += (_, _) =>
         {
@@ -119,22 +142,24 @@ public sealed partial class MainForm : Form
         _canvas.ZoomChanged += UpdateStatus;
         _canvas.MouseMove += (_, e) =>
         {
-            if (_statusHint is null) return;
-            int x = Math.Clamp(e.X / _canvas.Zoom, 0, _grid.Width - 1);
-            int y = Math.Clamp(e.Y / _canvas.Zoom, 0, _grid.Height - 1);
+            if (_statusHint is null || _alphaNoticeTimer.Enabled) return;
+            int x = Math.Clamp(e.X / _canvas.Zoom, 0, ActiveGrid.Width - 1);
+            int y = Math.Clamp(e.Y / _canvas.Zoom, 0, ActiveGrid.Height - 1);
             _statusHint.Text = UiText.StatusCoordinates(x, y);
         };
-        _canvas.MouseLeave += (_, _) => { if (_statusHint is not null) _statusHint.Text = UiText.StatusHintDefault; };
+        _canvas.MouseLeave += (_, _) => { if (_statusHint is not null && !_alphaNoticeTimer.Enabled) _statusHint.Text = UiText.StatusHintDefault; };
+        _canvas.ImageAlphaQuantized += ShowAlphaNotice;
         RegisterLocalizer(() => _toolTip.SetToolTip(_canvasPanel, UiText.CanvasPanelToolTip));
         _canvas.ColorPicked += SetCurrentColor;   // 统一入口：画布 / 调色板 / 预览同步
         _canvas.PixelsChanged += () => SetDirty();
+        _canvas.SelectionChanged += () => { UpdateSelectionButtons(); UpdateStatus(); };
+        _canvas.CompositeUpdated += RefreshLivePreviewPixels;
+        _previewTimer.Tick += (_, _) => AdvancePreviewPlayback(_previewPlayClock.ElapsedMilliseconds);
         _canvas.StrokeCommitted += before =>
         {
-            if (_canvas.LastStrokeChanged)
-            {
-                _history.Commit(before);
-                UpdateUndoButtons();
-            }
+            if (!_canvas.LastStrokeChanged) return;
+            CommitPixelChange(ActiveLayer, before);
+            UpdateUndoButtons();
         };
 
         var left = BuildLeftPanel();
@@ -154,9 +179,9 @@ public sealed partial class MainForm : Form
         Application.AddMessageFilter(_sidebarWheelFilter);
 
         _animationBar = BuildAnimationBar();
-        (_leftDock, _leftHandle) = WrapWithInsetToggle(left, PixelToggleEdge.Left);
-        (_rightDock, _rightHandle) = WrapWithInsetToggle(right, PixelToggleEdge.Right);
-        (_bottomDock, _bottomHandle) = WrapWithInsetToggle(_animationBar, PixelToggleEdge.Bottom);
+        (_leftDock, _leftHandle, _setLeftVisible) = WrapWithInsetToggle(left, PixelToggleEdge.Left);
+        (_rightDock, _rightHandle, _setRightVisible) = WrapWithInsetToggle(right, PixelToggleEdge.Right);
+        (_bottomDock, _bottomHandle, _setBottomVisible) = WrapWithInsetToggle(_animationBar, PixelToggleEdge.Bottom);
 
         Controls.Add(_canvasPanel);
         Controls.Add(_leftDock);
@@ -164,6 +189,16 @@ public sealed partial class MainForm : Form
         Controls.Add(_bottomDock);
         Controls.Add(_statusBar = BuildStatusBar());
         Controls.Add(_commandBar = BuildCommandBar());
+
+        AllowDrop = true;
+        _canvasPanel.AllowDrop = true;
+        _canvas.AllowDrop = true;
+        DragEnter += OnFileDragEnter;
+        DragDrop += OnFileDragDrop;
+        _canvasPanel.DragEnter += OnFileDragEnter;
+        _canvasPanel.DragDrop += OnFileDragDrop;
+        _canvas.DragEnter += OnFileDragEnter;
+        _canvas.DragDrop += OnFileDragDrop;
     }
 
     private Control BuildStatusBar()
@@ -196,28 +231,44 @@ public sealed partial class MainForm : Form
         var languageLink = BuildLanguageLink();
         RegisterLocalizer(() =>
         {
-            _statusHint.Text = UiText.StatusHintDefault;
+            _statusHint.Text = _alphaNoticeTimer.Enabled ? UiText.ImageAlphaNotice : UiText.StatusHintDefault;
             _updateLink.Text = _updateCheckRunning ? UiText.CheckingUpdates : UiText.CheckUpdates;
         });
         bar.Controls.Add(_statusText);
         bar.Controls.Add(_statusHint);
         bar.Controls.Add(_updateLink);
         bar.Controls.Add(languageLink);
+        _alphaNoticeTimer.Tick += (_, _) =>
+        {
+            _alphaNoticeTimer.Stop();
+            if (_statusHint.Text == UiText.ImageAlphaNotice) _statusHint.Text = UiText.StatusHintDefault;
+        };
         return bar;
+    }
+
+    private void ShowAlphaNotice()
+    {
+        if (_statusHint is null) return;
+        _alphaNoticeTimer.Stop();
+        _statusHint.Text = UiText.ImageAlphaNotice;
+        _alphaNoticeTimer.Start();
     }
 
     private void UpdateStatus()
     {
-        if (_statusText is null || _canvas is null || _layers.Count == 0) return;
+        if (_statusText is null || _canvas is null || ActiveLayers.Count == 0) return;
         string tool = UiText.ToolStatusName(_canvas.Tool);
-        _statusText.Text = $"■  {tool}     ·     {_grid.Width} × {_grid.Height} PX     ·     {_canvas.Zoom}×     ·     {_layers[_activeLayer].Name}";
+        string selection = _canvas.SelectionBounds is { } sel
+            ? $"     ·     {UiText.StatusSelection(sel.Width, sel.Height, sel.X, sel.Y)}"
+            : "";
+        _statusText.Text = $"■  {tool}     ·     {ActiveGrid.Width} × {ActiveGrid.Height} PX     ·     {_canvas.Zoom}×     ·     {ActiveLayers[ActiveLayerIndex].Name}{selection}";
     }
 
     /// <summary>
     /// 将左/右/下边栏与其 14px 内嵌折叠条封装在同一个框体容器内：
     /// 展开时箭头镶嵌在各自框线正中，收起时仅保留该 14px 纤细框条且不遮挡画布。
     /// </summary>
-    private (Panel DockContainer, PixelEdgeToggle Toggle) WrapWithInsetToggle(Control content, PixelToggleEdge edge)
+    private (Panel DockContainer, PixelEdgeToggle Toggle, Action<bool> SetPanelVisible) WrapWithInsetToggle(Control content, PixelToggleEdge edge)
     {
         int contentExtent = edge == PixelToggleEdge.Bottom ? content.Height : content.Width;
         var toggle = new PixelEdgeToggle(edge) { PanelVisible = true };
@@ -255,18 +306,19 @@ public sealed partial class MainForm : Form
             toggle.AccessibleName = label;
         }
 
-        toggle.Click += (_, _) =>
+        void SetPanelVisible(bool shown)
         {
-            bool next = !toggle.PanelVisible;
-            content.Visible = next;
-            SyncState(next);
-        };
+            content.Visible = shown;
+            SyncState(shown);
+        }
+
+        toggle.Click += (_, _) => SetPanelVisible(!toggle.PanelVisible);
         content.VisibleChanged += (_, _) =>
         {
             if (Visible) SyncState(content.Visible);
         };
         RegisterLocalizer(() => SyncState(Visible ? content.Visible : toggle.PanelVisible));
-        return (dock, toggle);
+        return (dock, toggle, SetPanelVisible);
     }
 
     private Control BuildCommandBar()
@@ -305,9 +357,9 @@ public sealed partial class MainForm : Form
         });
         bar.Controls.Add(brandLogo);
         bar.Controls.Add(brand);
-        PixelButton AddCommand(Func<string> text, Func<string> tip, Action action, int width = 70, PixelButtonTone tone = PixelButtonTone.Default)
+        PixelButton AddCommand(Func<string> text, Func<string> tip, Action action, int width = 70, PixelButtonTone tone = PixelButtonTone.Default, int rightMargin = 6)
         {
-            var button = new PixelButton { Width = width, Height = 32, Margin = new Padding(0, 0, 6, 0), Tone = tone };
+            var button = new PixelButton { Width = width, Height = 32, Margin = new Padding(0, 0, rightMargin, 0), Tone = tone };
             button.Click += (_, _) => action();
             bar.Controls.Add(button);
             RegisterLocalizer(() =>
@@ -317,7 +369,28 @@ public sealed partial class MainForm : Form
             });
             return button;
         }
-        AddCommand(() => UiText.CmdOpen, () => UiText.CmdOpenTip, OpenProject);
+        _openButton = AddCommand(() => UiText.CmdOpen, () => UiText.CmdOpenTip, OpenProject, width: 64, rightMargin: 1);
+        _recentMenu = new ContextMenuStrip
+        {
+            Renderer = new PixelTheme.PixelMenuRenderer(),
+            BackColor = PixelTheme.CardBg,
+            ForeColor = PixelTheme.TextPrimary,
+            ShowImageMargin = false,
+        };
+        _recentButton = new PixelButton
+        {
+            Text = "▾",
+            Width = 24,
+            Height = 32,
+            Margin = new Padding(0, 0, 6, 0),
+        };
+        _recentButton.Click += (_, _) => ShowRecentProjectsMenu();
+        bar.Controls.Add(_recentButton);
+        RegisterLocalizer(() =>
+        {
+            _recentButton.AccessibleName = UiText.CmdRecentAccessible;
+            _toolTip.SetToolTip(_recentButton, UiText.CmdRecentTip);
+        });
         AddCommand(() => UiText.CmdSave, () => UiText.CmdSaveTip, SaveProject);
         AddCommand(() => UiText.CmdSaveAs, () => UiText.CmdSaveAsTip, SaveProjectAs, 84);
         _undoButton = AddCommand(() => UiText.CmdUndo, () => UiText.CmdUndoTip, DoUndo);
@@ -468,19 +541,22 @@ public sealed partial class MainForm : Form
         var flow = panel.Content;
 
         // 画布尺寸
-        var sizeGroup = new PixelGroupBox { AccentColor = PixelTheme.Accent, Width = 164, Height = 74, Margin = new Padding(0, 0, 0, 8) };
+        var sizeGroup = new PixelGroupBox { AccentColor = PixelTheme.Accent, Width = 164, Height = 106, Margin = new Padding(0, 0, 0, 8) };
         _sizeCombo = new PixelComboBox { Left = 10, Top = 24, Width = 144 };
         foreach (int s in PresetSizes) _sizeCombo.Items.Add($"{s}×{s}");
         _sizeCombo.Items.Add(UiText.SizeCustom);
         _sizeCombo.SelectedIndex = 2;   // 32×32
         _sizeCombo.SelectedIndexChanged += OnSizeComboChanged;
-        _sizeLabel = new Label { Left = 10, Top = 50, AutoSize = true, ForeColor = Color.DimGray };
+        _sizeLabel = new Label { Left = 10, Top = 49, AutoSize = true, ForeColor = Color.DimGray };
+        _resizeCanvasButton = MakeButton("", 10, 72, 144);
+        _resizeCanvasButton.Click += (_, _) => ShowResizeCanvasDialog();
         sizeGroup.Controls.Add(_sizeCombo);
         sizeGroup.Controls.Add(_sizeLabel);
+        sizeGroup.Controls.Add(_resizeCanvasButton);
         flow.Controls.Add(sizeGroup);
 
         // 工具
-        var toolGroup = new PixelGroupBox { AccentColor = PixelTheme.AccentBright, Width = 164, Height = 190, Margin = new Padding(0, 0, 0, 8) };
+        var toolGroup = new PixelGroupBox { AccentColor = PixelTheme.AccentBright, Width = 164, Height = 214, Margin = new Padding(0, 0, 0, 8) };
         AddToolButton(toolGroup, ToolKind.Pencil, 0);
         AddToolButton(toolGroup, ToolKind.Eraser, 1);
         AddToolButton(toolGroup, ToolKind.Eyedropper, 2);
@@ -490,6 +566,9 @@ public sealed partial class MainForm : Form
         AddToolButton(toolGroup, ToolKind.Ellipse, 6);
         AddToolButton(toolGroup, ToolKind.Selection, 7);
         AddToolButton(toolGroup, ToolKind.Gradient, 8);
+        _shapeFilledCheck = new PixelCheckBox { Left = 10, Top = 182, AutoSize = true };
+        _shapeFilledCheck.CheckedChanged += (_, _) => _canvas.ShapeFilled = _shapeFilledCheck.Checked;
+        toolGroup.Controls.Add(_shapeFilledCheck);
         flow.Controls.Add(toolGroup);
 
         var gradientGroup = new PixelGroupBox { AccentColor = PixelTheme.VioletAccent, Width = 164, Height = 92, Margin = new Padding(0, 0, 0, 8) };
@@ -512,13 +591,13 @@ public sealed partial class MainForm : Form
 
         // 画笔大小
         var brushGroup = new PixelGroupBox { AccentColor = PixelTheme.GoldAccent, Width = 164, Height = 62, Margin = new Padding(0, 0, 0, 8) };
-        _brushSize = new NumericUpDown { Left = 10, Top = 24, Width = 44, Minimum = 1, Maximum = 4, Value = 1 };
+        _brushSize = new NumericUpDown { Left = 10, Top = 24, Width = 54, Minimum = 1, Maximum = PaintOps.MaxBrushSize, Value = 1 };
         _brushSize.ValueChanged += (_, _) =>
         {
             _canvas.BrushSize = (int)_brushSize.Value;
             _canvas.Invalidate();   // 刷新悬停高亮
         };
-        var brushTip = new Label { Left = 60, Top = 27, AutoSize = true, ForeColor = Color.DimGray };
+        var brushTip = new Label { Left = 70, Top = 27, AutoSize = true, ForeColor = Color.DimGray };
         brushGroup.Controls.Add(_brushSize);
         brushGroup.Controls.Add(brushTip);
         flow.Controls.Add(brushGroup);
@@ -535,27 +614,63 @@ public sealed partial class MainForm : Form
         flow.Controls.Add(mirrorGroup);
 
         // 编辑
-        var editGroup = new PixelGroupBox { AccentColor = PixelTheme.CoralAccent, Width = 164, Height = 100, Margin = new Padding(0, 0, 0, 8) };
-        var clearButton = MakeButton("", 10, 56, 142);
-        clearButton.Click += (_, _) => ClearCanvas();
-        editGroup.Controls.Add(clearButton);
-        var copyButton = MakeButton("", 10, 22, 68);
+        var editGroup = new PixelGroupBox { AccentColor = PixelTheme.CoralAccent, Width = 164, Height = 252, Margin = new Padding(0, 0, 0, 8) };
+        var copyButton = _copyButton = MakeButton("", 10, 22, 68);
         var pasteButton = MakeButton("", 84, 22, 68);
-        copyButton.Click += (_, _) => _canvas.CopySelection();
-        pasteButton.Click += (_, _) => { SetTool(ToolKind.Selection); _canvas.PasteSelection(); };
-        editGroup.Controls.Add(copyButton);
-        editGroup.Controls.Add(pasteButton);
+        copyButton.Click += (_, _) => CopySelectionUi();
+        pasteButton.Click += (_, _) => PasteSelectionUi();
+        var cutButton = _cutButton = MakeButton("", 10, 54, 68);
+        var deleteSelectionButton = _deleteSelectionButton = MakeButton("", 84, 54, 68);
+        cutButton.Click += (_, _) => CutSelectionUi();
+        deleteSelectionButton.Click += (_, _) => DeleteSelectionUi();
+        var selectAllButton = MakeButton("", 10, 86, 68);
+        var deselectButton = _deselectButton = MakeButton("", 84, 86, 68);
+        selectAllButton.Click += (_, _) => SelectAllUi();
+        deselectButton.Click += (_, _) => _canvas.ClearSelection();
+        var flipHButton = _flipHButton = MakeButton("", 10, 118, 68);
+        var flipVButton = _flipVButton = MakeButton("", 84, 118, 68);
+        var rotateCcwButton = _rotateCcwButton = MakeButton("", 10, 150, 68);
+        var rotateCwButton = _rotateCwButton = MakeButton("", 84, 150, 68);
+        var rotate180Button = _rotate180Button = MakeButton("", 10, 182, 68);
+        var scaleSelectionButton = _scaleSelectionButton = MakeButton("", 84, 182, 68);
+        flipHButton.Click += (_, _) => TransformSelectionUi(SelectionTransformKind.FlipHorizontal);
+        flipVButton.Click += (_, _) => TransformSelectionUi(SelectionTransformKind.FlipVertical);
+        rotateCcwButton.Click += (_, _) => TransformSelectionUi(SelectionTransformKind.Rotate90Ccw);
+        rotateCwButton.Click += (_, _) => TransformSelectionUi(SelectionTransformKind.Rotate90Cw);
+        rotate180Button.Click += (_, _) => TransformSelectionUi(SelectionTransformKind.Rotate180);
+        scaleSelectionButton.Click += (_, _) => ScaleSelectionUi();
+        var clearButton = MakeButton("", 10, 216, 142);
+        clearButton.Click += (_, _) => ClearCanvas();
+        editGroup.Controls.AddRange(new Control[]
+        {
+            copyButton, pasteButton,
+            cutButton, deleteSelectionButton,
+            selectAllButton, deselectButton,
+            flipHButton, flipVButton,
+            rotateCcwButton, rotateCwButton,
+            rotate180Button, scaleSelectionButton,
+            clearButton
+        });
         flow.Controls.Add(editGroup);
 
         RegisterLocalizer(() =>
         {
             sizeGroup.Text = UiText.GroupCanvasSize;
-            int selectedSize = _sizeCombo.SelectedIndex;
-            _sizeCombo.Items[PresetSizes.Length] = UiText.SizeCustom;
-            _sizeCombo.SelectedIndex = selectedSize;
+            _updatingSize = true;
+            try
+            {
+                int selectedSize = _sizeCombo.SelectedIndex;
+                _sizeCombo.Items[PresetSizes.Length] = UiText.SizeCustom;
+                _sizeCombo.SelectedIndex = selectedSize;
+            }
+            finally { _updatingSize = false; }
             _toolTip.SetToolTip(_sizeCombo, UiText.SizeComboTip);
+            _resizeCanvasButton.Text = UiText.ResizeCanvasButton;
+            _toolTip.SetToolTip(_resizeCanvasButton, UiText.ResizeCanvasButtonTip);
 
             toolGroup.Text = UiText.GroupTools;
+            _shapeFilledCheck.Text = UiText.ShapeFilled;
+            _toolTip.SetToolTip(_shapeFilledCheck, UiText.ShapeFilledTip);
 
             gradientGroup.Text = UiText.GroupGradient;
             endColor.Text = UiText.GradientEndColor;
@@ -578,9 +693,29 @@ public sealed partial class MainForm : Form
             editGroup.Text = UiText.GroupSelectionClear;
             copyButton.Text = UiText.SelectionCopy;
             pasteButton.Text = UiText.SelectionPaste;
+            cutButton.Text = UiText.SelectionCut;
+            deleteSelectionButton.Text = UiText.SelectionDelete;
+            selectAllButton.Text = UiText.SelectionSelectAll;
+            deselectButton.Text = UiText.SelectionDeselect;
+            flipHButton.Text = UiText.SelectionFlipH;
+            flipVButton.Text = UiText.SelectionFlipV;
+            rotateCcwButton.Text = UiText.SelectionRotateCcw;
+            rotateCwButton.Text = UiText.SelectionRotateCw;
+            rotate180Button.Text = UiText.SelectionRotate180;
+            scaleSelectionButton.Text = UiText.SelectionScale;
             clearButton.Text = UiText.ClearCurrentLayer;
             _toolTip.SetToolTip(copyButton, UiText.SelectionCopyTip);
             _toolTip.SetToolTip(pasteButton, UiText.SelectionPasteTip);
+            _toolTip.SetToolTip(cutButton, UiText.SelectionCutTip);
+            _toolTip.SetToolTip(deleteSelectionButton, UiText.SelectionDeleteTip);
+            _toolTip.SetToolTip(selectAllButton, UiText.SelectionSelectAllTip);
+            _toolTip.SetToolTip(deselectButton, UiText.SelectionDeselectTip);
+            _toolTip.SetToolTip(flipHButton, UiText.SelectionFlipHTip);
+            _toolTip.SetToolTip(flipVButton, UiText.SelectionFlipVTip);
+            _toolTip.SetToolTip(rotateCcwButton, UiText.SelectionRotateCcwTip);
+            _toolTip.SetToolTip(rotateCwButton, UiText.SelectionRotateCwTip);
+            _toolTip.SetToolTip(rotate180Button, UiText.SelectionRotate180Tip);
+            _toolTip.SetToolTip(scaleSelectionButton, UiText.SelectionScaleTip);
             _toolTip.SetToolTip(clearButton, UiText.ClearCurrentLayerTip);
         });
 
@@ -652,6 +787,20 @@ public sealed partial class MainForm : Form
         var panel = new PixelSidebarViewport { Dock = DockStyle.Right, Width = 206 };
         var flow = panel.Content;
 
+        // 实时预览（1:1 / 适应 + 独立循环播放）
+        var previewGroup = new PixelGroupBox { AccentColor = PixelTheme.AccentBright, Width = 192, Height = 166, Margin = new Padding(0, 0, 0, 8) };
+        _previewControl = new CanvasPreviewControl { Left = 8, Top = 22, Width = 176, Height = 104 };
+        _previewControl.SetLiveSource(() => _canvas.NativeBitmap);
+        _previewInfoLabel = new Label { Left = 8, Top = 137, Width = 86, Height = 18, AutoEllipsis = true, ForeColor = PixelTheme.TextMuted };
+        _previewModeButton = MakeButton("", 98, 132, 46);
+        _previewModeButton.Height = 24;
+        _previewModeButton.Click += (_, _) => { _previewControl.FitMode = !_previewControl.FitMode; RefreshLivePreview(); };
+        _previewPlayButton = MakeButton("▶", 148, 132, 36, PixelButtonTone.Success);
+        _previewPlayButton.Height = 24;
+        _previewPlayButton.Click += (_, _) => TogglePreviewPlayback();
+        previewGroup.Controls.AddRange(new Control[] { _previewControl, _previewInfoLabel, _previewModeButton, _previewPlayButton });
+        flow.Controls.Add(previewGroup);
+
         // 调色板
         var paletteGroup = new PixelGroupBox { AccentColor = PixelTheme.GoldAccent, Width = 192, Height = 224, Margin = new Padding(0, 0, 0, 8) };
         _paletteFlow = new FlowLayoutPanel
@@ -712,30 +861,48 @@ public sealed partial class MainForm : Form
         referenceGroup.Controls.AddRange(new Control[] { openReference, showReference, opacityLabel, opacity, opacityUnit });
         flow.Controls.Add(referenceGroup);
 
-        var layerGroup = new PixelGroupBox { AccentColor = PixelTheme.MintAccent, Width = 192, Height = 176, Margin = new Padding(0, 0, 0, 8) };
+        var layerGroup = new PixelGroupBox { AccentColor = PixelTheme.MintAccent, Width = 192, Height = 208, Margin = new Padding(0, 0, 0, 8) };
         _layerList = new PixelListBox { Left = 8, Top = 22, Width = 176, Height = 74 };
         _layerList.SelectedIndexChanged += (_, _) =>
         {
             if (_updatingLayers || _layerList.SelectedIndex < 0) return;
-            _activeLayer = _layers.Count - 1 - _layerList.SelectedIndex;
+            ActiveLayerIndex = ActiveLayers.Count - 1 - _layerList.SelectedIndex;
             ActivateLayer();
         };
+        _layerList.DoubleClick += (_, _) => RenameLayerUi();
         var addLayer = MakeButton("", 8, 100, 54);
         var deleteLayer = MakeButton("", 69, 100, 54);
         var visibility = MakeButton("", 130, 100, 54);
-        var upLayer = MakeButton("", 8, 134, 84);
-        var downLayer = MakeButton("", 100, 134, 84);
+        var renameLayer = MakeButton("", 8, 134, 54);
+        var duplicateLayer = MakeButton("", 69, 134, 54);
+        var mergeDownLayer = _mergeDownButton = MakeButton("", 130, 134, 54);
+        var upLayer = MakeButton("", 8, 168, 84);
+        var downLayer = MakeButton("", 100, 168, 84);
         addLayer.Click += (_, _) => AddLayer();
         deleteLayer.Click += (_, _) => DeleteLayer();
         visibility.Click += (_, _) => ToggleLayerVisibility();
+        renameLayer.Click += (_, _) => RenameLayerUi();
+        duplicateLayer.Click += (_, _) => DuplicateLayer();
+        mergeDownLayer.Click += (_, _) => MergeLayerDown();
         upLayer.Click += (_, _) => MoveLayer(1);
         downLayer.Click += (_, _) => MoveLayer(-1);
-        layerGroup.Controls.AddRange(new Control[] { _layerList, addLayer, deleteLayer, visibility, upLayer, downLayer });
+        layerGroup.Controls.AddRange(new Control[]
+        {
+            _layerList, addLayer, deleteLayer, visibility,
+            renameLayer, duplicateLayer, mergeDownLayer,
+            upLayer, downLayer
+        });
         flow.Controls.Add(layerGroup);
-        flow.Controls.SetChildIndex(layerGroup, 1);
+        flow.Controls.SetChildIndex(layerGroup, 2);
 
         RegisterLocalizer(() =>
         {
+            previewGroup.Text = UiText.GroupPreview;
+            _previewControl.AccessibleName = UiText.PreviewCanvasAccessible;
+            _toolTip.SetToolTip(_previewModeButton, UiText.PreviewModeTip);
+            _toolTip.SetToolTip(_previewPlayButton, UiText.PreviewPlayTip);
+            RefreshLivePreview();
+
             paletteGroup.Text = UiText.GroupColors;
             customButton.Text = UiText.CustomColor;
             _toolTip.SetToolTip(customButton, UiText.CustomColorTip);
@@ -765,6 +932,12 @@ public sealed partial class MainForm : Form
             deleteLayer.Text = UiText.LayerDelete;
             visibility.Text = UiText.LayerToggleVisibility;
             _toolTip.SetToolTip(visibility, UiText.LayerToggleVisibilityTip);
+            renameLayer.Text = UiText.LayerRename;
+            duplicateLayer.Text = UiText.LayerDuplicate;
+            mergeDownLayer.Text = UiText.LayerMergeDown;
+            _toolTip.SetToolTip(renameLayer, UiText.LayerRenameTip);
+            _toolTip.SetToolTip(duplicateLayer, UiText.LayerDuplicateTip);
+            _toolTip.SetToolTip(mergeDownLayer, UiText.LayerMergeDownTip);
             upLayer.Text = UiText.LayerMoveUp;
             downLayer.Text = UiText.LayerMoveDown;
         });
@@ -780,75 +953,329 @@ public sealed partial class MainForm : Form
             Title = UiText.ReferenceOpenTitle,
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        LoadReferenceFromPath(dialog.FileName, showErrors: true);
+    }
+
+    internal bool LoadReferenceFromPath(string path, bool showErrors = true)
+    {
         try
         {
-            using var source = Image.FromFile(dialog.FileName);
-            _canvas.SetReferenceImage(new Bitmap(source), Path.GetFullPath(dialog.FileName));
+            string fullPath = Path.GetFullPath(path);
+            using var file = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length > 64L * 1024 * 1024)
+                throw new ArgumentException("参考图文件超过 64 MiB。");
+            using var source = Image.FromStream(file);
+            if (source.Width < 1 || source.Height < 1 || (long)source.Width * source.Height > ImageImport.MaxClipboardPixels)
+                throw new ArgumentException($"参考图超过 {ImageImport.MaxClipboardPixels} 像素。");
+            _canvas.SetReferenceImage(new Bitmap(source), fullPath);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
         {
-            MessageBox.Show(this, UiText.ReferenceOpenFailed(ex.Message), UiText.ReferenceDialogTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (showErrors)
+                MessageBox.Show(this, UiText.ReferenceOpenFailed(ex.Message), UiText.ReferenceDialogTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
         }
+    }
+
+    private void OnFileDragEnter(object? sender, DragEventArgs e)
+    {
+        e.Effect = !_playing && !_canvas.InteractionInProgress && TryGetDroppedFile(e.Data, out _)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+    }
+
+    private void OnFileDragDrop(object? sender, DragEventArgs e)
+    {
+        if (TryGetDroppedFile(e.Data, out string path))
+            HandleDroppedFile(path, showErrors: true);
+    }
+
+    private static bool TryGetDroppedFile(IDataObject? data, out string path)
+    {
+        path = string.Empty;
+        if (data?.GetDataPresent(DataFormats.FileDrop) != true) return false;
+        if (data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return false;
+        foreach (string candidate in files)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            string ext = Path.GetExtension(candidate).ToLowerInvariant();
+            if (ext is ".pxproj" or ".pxpal" or ".hex" or ".gpl" or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif")
+            {
+                path = candidate;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal bool HandleDroppedFile(string path, bool showErrors = true)
+    {
+        if (_playing || _canvas.InteractionInProgress || string.IsNullOrWhiteSpace(path)) return false;
+        return Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".pxproj" => OpenProjectFromPath(path, confirmDiscard: true, showErrors: showErrors),
+            ".pxpal" or ".hex" or ".gpl" => LoadPaletteFromPath(path, showErrors: showErrors),
+            ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" => LoadReferenceFromPath(path, showErrors: showErrors),
+            _ => false,
+        };
     }
 
     private void RefreshLayerList()
     {
         _updatingLayers = true;
         _layerList.Items.Clear();
-        for (int i = _layers.Count - 1; i >= 0; i--)
-            _layerList.Items.Add($"{(_layers[i].Visible ? "●" : "○")} {_layers[i].Name}");
-        _layerList.SelectedIndex = _layers.Count - 1 - _activeLayer;
+        for (int i = ActiveLayers.Count - 1; i >= 0; i--)
+            _layerList.Items.Add($"{(ActiveLayers[i].Visible ? "●" : "○")} {ActiveLayers[i].Name}");
+        _layerList.SelectedIndex = ActiveLayers.Count - 1 - ActiveLayerIndex;
         _updatingLayers = false;
+        UpdateLayerButtons();
     }
 
     private void ActivateLayer()
     {
-        _grid = _layers[_activeLayer].Grid;
-        _canvas.Editable = _layers[_activeLayer].Visible;
-        _canvas.SetGrid(_grid);
+        _canvas.Layers = ActiveLayers;
+        _canvas.Editable = !_playing && ActiveLayer.Visible;
+        _canvas.SetGrid(ActiveGrid);
         UpdateUndoButtons();
+        UpdateSelectionButtons();
+        UpdateLayerButtons();
         UpdateStatus();
     }
 
-    private void AddLayer()
+    private void UpdateSelectionButtons()
     {
-        if (_layers.Count >= 32) { MessageBox.Show(this, UiText.LayerMaxReached); return; }
-        if (_frames.Count > 1 && _frames.Sum(f => (long)f.Layers.Count * _grid.Width * _grid.Height) + (long)_grid.Width * _grid.Height > ProjectFile.MaxAnimationPixels) { MessageBox.Show(this, UiText.AnimationPixelLimitReached, UiText.LayerTitle); return; }
+        bool hasSelection = _canvas.SelectionBounds.HasValue && !_playing;
+        bool canEditSelection = hasSelection && _canvas.Editable;
+        _copyButton.Enabled = hasSelection;
+        _deselectButton.Enabled = hasSelection;
+        _cutButton.Enabled = canEditSelection;
+        _deleteSelectionButton.Enabled = canEditSelection;
+        _flipHButton.Enabled = canEditSelection;
+        _flipVButton.Enabled = canEditSelection;
+        _rotateCcwButton.Enabled = canEditSelection;
+        _rotateCwButton.Enabled = canEditSelection;
+        _rotate180Button.Enabled = canEditSelection;
+        _scaleSelectionButton.Enabled = canEditSelection;
+    }
+
+    private void UpdateLayerButtons()
+    {
+        if (_mergeDownButton is not null)
+            _mergeDownButton.Enabled = ActiveLayerIndex > 0 && !_playing;
+    }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool SyncSystemClipboard { get; set; } = true;
+
+    private void SelectAllUi()
+    {
+        if (_playing || _canvas.InteractionInProgress) return;
+        SetTool(ToolKind.Selection);
+        _canvas.SelectAll();
+    }
+
+    private void CopySelectionUi()
+    {
+        if (_playing || _canvas.InteractionInProgress || _canvas.SelectionBounds is null) return;
+        _canvas.CopySelection(syncSystemClipboard: SyncSystemClipboard);
+    }
+
+    private void PasteSelectionUi()
+    {
+        if (_playing || _canvas.InteractionInProgress || !_canvas.Editable) return;
+        if (_canvas.PasteSelection(allowSystemClipboard: SyncSystemClipboard))
+            SetTool(ToolKind.Selection);
+    }
+
+    private void CutSelectionUi()
+    {
+        if (_playing || _canvas.InteractionInProgress || !_canvas.Editable || _canvas.SelectionBounds is null) return;
+        SetTool(ToolKind.Selection);
+        _canvas.CutSelection(syncSystemClipboard: SyncSystemClipboard);
+    }
+
+    private void DeleteSelectionUi()
+    {
+        if (_playing || _canvas.InteractionInProgress || !_canvas.Editable || _canvas.SelectionBounds is null) return;
+        _canvas.DeleteSelection();
+    }
+
+    private void TransformSelectionUi(SelectionTransformKind kind)
+    {
+        if (_playing || _canvas.InteractionInProgress || !_canvas.Editable || _canvas.SelectionBounds is null) return;
+        SetTool(ToolKind.Selection);
+        _canvas.TransformSelection(kind);
+    }
+
+    private void ScaleSelectionUi()
+    {
+        if (_playing || _canvas.InteractionInProgress || !_canvas.Editable || _canvas.SelectionBounds is not { } selection) return;
+        SetTool(ToolKind.Selection);
+        using var dialog = new ScaleSelectionDialog(selection.Width, selection.Height, ActiveGrid.Width, ActiveGrid.Height);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            _canvas.ScaleSelection(dialog.ValueWidth, dialog.ValueHeight);
+    }
+
+    private void AddLayer() => RunLayerCommand(InsertBlankLayer);
+
+    private void EnsureLayerCapacity()
+    {
+        if (ActiveLayers.Count >= 32) throw new InvalidOperationException(UiText.LayerMaxReached);
+        if (_frames.Count > 1 && (_frames.Sum(frame => (long)frame.Layers.Count) + 1) * ActiveGrid.Width * ActiveGrid.Height > ProjectFile.MaxAnimationPixels)
+            throw new InvalidOperationException(UiText.AnimationPixelLimitReached);
+    }
+
+    private void InsertBlankLayer()
+    {
+        EnsureLayerCapacity();
         int number = 1;
-        while (_layers.Any(l => l.Name == UiText.DefaultLayerName(number))) number++;
-        RecordStructure();
-        var layer = new Layer(UiText.DefaultLayerName(number), new PixelGrid(_grid.Width, _grid.Height));
+        while (ActiveLayers.Any(l => l.Name == UiText.DefaultLayerName(number))) number++;
+        var layer = new Layer(UiText.DefaultLayerName(number), new PixelGrid(ActiveGrid.Width, ActiveGrid.Height));
         layer.SetHistoryBudget(_historyBudget);
-        _layers.Insert(++_activeLayer, layer);
-        RefreshLayerList(); ActivateLayer(); SetDirty();
+        InsertLayerAbove(ActiveLayerIndex, layer);
+    }
+
+    private void InsertLayerAbove(int index, Layer layer)
+    {
+        RecordStructure();
+        ActiveLayers.Insert(index + 1, layer);
+        ActiveLayerIndex = index + 1;
+        RefreshAfterLayerChange();
+    }
+
+    private void RefreshAfterLayerChange()
+    {
+        RefreshLayerList();
+        ActivateLayer();
+        SetDirty();
+    }
+
+    private void RunLayerCommand(Action command)
+    {
+        if (_playing || _canvas.InteractionInProgress) return;
+        try { command(); }
+        catch (InvalidOperationException ex)
+        {
+            MessageBox.Show(this, ex.Message, UiText.LayerTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void DeleteLayer()
     {
-        if (_layers.Count == 1) { MessageBox.Show(this, UiText.LayerMinRequired); return; }
-        if (MessageBox.Show(this, UiText.DeleteLayerConfirm(_layers[_activeLayer].Name), UiText.DeleteLayerTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+        if (ActiveLayers.Count == 1) { MessageBox.Show(this, UiText.LayerMinRequired); return; }
+        if (MessageBox.Show(this, UiText.DeleteLayerConfirm(ActiveLayers[ActiveLayerIndex].Name), UiText.DeleteLayerTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
         RecordStructure();
-        _layers.RemoveAt(_activeLayer);
-        _activeLayer = Math.Min(_activeLayer, _layers.Count - 1);
-        RefreshLayerList(); ActivateLayer(); SetDirty();
+        ActiveLayers.RemoveAt(ActiveLayerIndex);
+        ActiveLayerIndex = Math.Min(ActiveLayerIndex, ActiveLayers.Count - 1);
+        RefreshAfterLayerChange();
     }
 
     private void ToggleLayerVisibility()
     {
         RecordStructure();
-        var layer = _layers[_activeLayer];
+        var layer = ActiveLayers[ActiveLayerIndex];
         layer.Visible = !layer.Visible;
-        RefreshLayerList(); ActivateLayer(); SetDirty();
+        RefreshAfterLayerChange();
     }
 
     private void MoveLayer(int delta)
     {
-        int target = _activeLayer + delta;
-        if (target < 0 || target >= _layers.Count) return;
+        int target = ActiveLayerIndex + delta;
+        if (target < 0 || target >= ActiveLayers.Count) return;
         RecordStructure();
-        (_layers[_activeLayer], _layers[target]) = (_layers[target], _layers[_activeLayer]);
-        _activeLayer = target;
-        RefreshLayerList(); ActivateLayer(); SetDirty();
+        (ActiveLayers[ActiveLayerIndex], ActiveLayers[target]) = (ActiveLayers[target], ActiveLayers[ActiveLayerIndex]);
+        ActiveLayerIndex = target;
+        RefreshAfterLayerChange();
+    }
+
+    private void RenameLayerUi()
+    {
+        if (_playing || _canvas.InteractionInProgress) return;
+        using var dialog = new RenameLayerDialog(ActiveLayers[ActiveLayerIndex].Name);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            RenameLayer(ActiveLayerIndex, dialog.ValueName);
+    }
+
+    internal bool RenameLayer(int index, string newName)
+    {
+        string valid = LayerOps.ValidateName(newName);
+        if (string.Equals(ActiveLayers[index].Name, valid, StringComparison.Ordinal)) return false;
+        RecordStructure();
+        ActiveLayers[index].Name = valid;
+        RefreshLayerList();
+        UpdateStatus();
+        SetDirty();
+        return true;
+    }
+
+    private void DuplicateLayer() => RunLayerCommand(() => DuplicateLayerAt(ActiveLayerIndex, null));
+
+    private void DuplicateLayerAt(int index, string? name)
+    {
+        EnsureLayerCapacity();
+        var source = ActiveLayers[index];
+        string copyName = name ?? LayerOps.MakeCopyName(source.Name, UiText.LayerCopySuffix);
+        InsertLayerAbove(index, LayerOps.CloneLayer(source, copyName, _historyBudget));
+    }
+
+    private void MergeLayerDown() => RunLayerCommand(() => MergeLayerAt(ActiveLayerIndex));
+
+    private void MergeLayerAt(int index)
+    {
+        if (index <= 0) throw new InvalidOperationException(UiText.LayerMergeBottomError);
+        var bottom = ActiveLayers[index - 1];
+        var top = ActiveLayers[index];
+        if (!bottom.Visible || !top.Visible)
+            throw new InvalidOperationException(UiText.LayerMergeHiddenError);
+        var merged = LayerOps.MergeOver(bottom, top, _historyBudget);
+        RecordStructure();
+        ActiveLayers[index - 1] = merged;
+        ActiveLayers.RemoveAt(index);
+        if (ActiveLayerIndex >= index) ActiveLayerIndex--;
+        RefreshAfterLayerChange();
+    }
+
+    private sealed class RenameLayerDialog : Form
+    {
+        private readonly TextBox _nameBox = new();
+        public string ValueName { get; private set; } = string.Empty;
+
+        public RenameLayerDialog(string currentName)
+        {
+            Text = UiText.RenameLayerTitle;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = MinimizeBox = false;
+            ClientSize = new Size(420, 152);
+            Font = UiText.CreateUiFont(9F);
+
+            var label = new Label { Text = UiText.RenameLayerLabel, Location = new Point(20, 18), AutoSize = true };
+            _nameBox.SetBounds(20, 44, 380, 30);
+            _nameBox.MaxLength = LayerOps.MaxLayerNameLength;
+            _nameBox.Text = currentName;
+            _nameBox.SelectAll();
+
+            var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(196, 96), Size = new Size(96, 34), Tone = PixelButtonTone.Primary };
+            ok.Click += OnOk;
+            var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(304, 96), Size = new Size(96, 34) };
+            Controls.AddRange(new Control[] { label, _nameBox, ok, cancel });
+            AcceptButton = ok;
+            CancelButton = cancel;
+            PixelTheme.ApplyThemeTree(this);
+        }
+
+        private void OnOk(object? sender, EventArgs e)
+        {
+            string trimmed = _nameBox.Text.Trim();
+            if (trimmed.Length == 0 || trimmed.Length > LayerOps.MaxLayerNameLength)
+            {
+                MessageBox.Show(this, UiText.RenameLayerInvalid, UiText.RenameLayerTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                DialogResult = DialogResult.None;
+                return;
+            }
+            ValueName = trimmed;
+        }
     }
 
     // ---------- 调色板 ----------
@@ -870,7 +1297,7 @@ public sealed partial class MainForm : Form
     private void ReplaceColorUi()
     {
         if (_playing || _canvas.InteractionInProgress) return;
-        if (!_layers[_activeLayer].Visible) { MessageBox.Show(this, UiText.ShowCurrentLayerFirst, UiText.ReplaceColorTitle); return; }
+        if (!ActiveLayers[ActiveLayerIndex].Visible) { MessageBox.Show(this, UiText.ShowCurrentLayerFirst, UiText.ReplaceColorTitle); return; }
         using var source = new ColorDialog { FullOpen = true, Color = Color.FromArgb(_currentColor) };
         MessageBox.Show(this, UiText.ReplaceColorPickSource, UiText.ReplaceColorTitle);
         if (source.ShowDialog(this) != DialogResult.OK) return;
@@ -878,24 +1305,38 @@ public sealed partial class MainForm : Form
         MessageBox.Show(this, UiText.ReplaceColorPickTarget, UiText.ReplaceColorTitle);
         if (target.ShowDialog(this) != DialogResult.OK) return;
         var args = new System.Text.Json.Nodes.JsonObject { ["from_color"] = $"#{source.Color.R:X2}{source.Color.G:X2}{source.Color.B:X2}", ["to_color"] = $"#{target.Color.R:X2}{target.Color.G:X2}{target.Color.B:X2}" };
-        var (_, count) = McpCanvas.ReplaceColor(args, _layers, _activeLayer);
-        if (count > 0) { _canvas.RefreshFromData(); UpdateUndoButtons(); SetDirty(); }
+        var (_, count) = McpCanvas.ReplaceColor(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+        if (count > 0) RefreshAfterPixelChange();
         MessageBox.Show(this, UiText.ReplaceColorDone(count), UiText.ReplaceColorTitle);
     }
 
     private void LoadPaletteUi()
     {
         if (_playing) return;
-        using var dialog = new OpenFileDialog { Filter = UiText.PaletteFileFilter, InitialDirectory = OutputPaths.DirectoryPath(".pxpal") };
+        using var dialog = new OpenFileDialog { Filter = UiText.PaletteOpenFilter, InitialDirectory = OutputPaths.DirectoryPath(".pxpal") };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        try { ApplyPalette(PaletteFile.Load(dialog.FileName)); }
+        LoadPaletteFromPath(dialog.FileName, showErrors: true);
+    }
+
+    internal bool LoadPaletteFromPath(string path, bool showErrors = true)
+    {
+        if (_playing) return false;
+        try
+        {
+            ApplyPalette(PaletteFile.Load(Path.GetFullPath(path)));
+            return true;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
-        { MessageBox.Show(this, UiText.PaletteLoadFailed(ex.Message), UiText.PaletteTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        {
+            if (showErrors)
+                MessageBox.Show(this, UiText.PaletteLoadFailed(ex.Message), UiText.PaletteTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
     }
 
     private void SavePaletteUi()
     {
-        using var dialog = new SaveFileDialog { Filter = UiText.PaletteFileFilter, InitialDirectory = OutputPaths.DirectoryPath(".pxpal"), FileName = "palette.pxpal" };
+        using var dialog = new SaveFileDialog { Filter = UiText.PaletteSaveFilter, InitialDirectory = OutputPaths.DirectoryPath(".pxpal"), FileName = "palette", AddExtension = true };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try { PaletteFile.Save(dialog.FileName, _palette, overwrite: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -994,117 +1435,452 @@ public sealed partial class MainForm : Form
 
     private void OnSizeComboChanged(object? sender, EventArgs e)
     {
-        if (_applyingLocalization) return;
+        if (_applyingLocalization || _updatingSize) return;
         int index = _sizeCombo.SelectedIndex;
         if (index < 0) return;
 
         if (index < PresetSizes.Length)
         {
             int s = PresetSizes[index];
-            if (s == _grid.Width && s == _grid.Height) return;
-            if (!ChangeSize(s, s))
-                RestoreSizeSelection();          // 用户取消：恢复下拉框到当前实际尺寸
+            if (s == ActiveGrid.Width && s == ActiveGrid.Height) return;
+            ShowResizeCanvasDialog(s, s);
+            RestoreSizeSelection();
         }
         else
         {
-            using var dlg = new SizeDialog(_grid.Width, _grid.Height);
-            if (dlg.ShowDialog(this) == DialogResult.OK)
-                ChangeSize(dlg.ValueWidth, dlg.ValueHeight);
+            ShowResizeCanvasDialog();
             RestoreSizeSelection();
         }
     }
 
-    /// <summary>切换画布尺寸（确认 → 清空画布与撤销历史）。返回 false 表示用户取消。</summary>
-    private bool ChangeSize(int w, int h)
+    private void ShowResizeCanvasDialog(int? initialWidth = null, int? initialHeight = null)
     {
-        if (w == _grid.Width && h == _grid.Height) return true;
-        var r = MessageBox.Show(this,
-            UiText.ResizeConfirm(w, h),
-            UiText.ResizeTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
-        if (r != DialogResult.OK) return false;
-        ApplyCanvasSize(w, h);
+        if (_playing || _canvas.InteractionInProgress) return;
+        using var dialog = new ResizeCanvasDialog(
+            ActiveGrid.Width,
+            ActiveGrid.Height,
+            _frames.Count,
+            initialWidth ?? ActiveGrid.Width,
+            initialHeight ?? ActiveGrid.Height);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            ResizeCanvasPreservingContent(dialog.ValueWidth, dialog.ValueHeight, dialog.SelectedAnchor, showErrors: true);
+    }
+
+    internal bool ResizeCanvasPreservingContent(int newWidth, int newHeight, CanvasAnchor anchor, bool showErrors = true)
+    {
+        var (offsetX, offsetY) = CanvasResize.ComputeOffset(ActiveGrid.Width, ActiveGrid.Height, newWidth, newHeight, anchor);
+        return ResizeCanvasPreservingContent(newWidth, newHeight, offsetX, offsetY, showErrors);
+    }
+
+    internal bool ResizeCanvasPreservingContent(int newWidth, int newHeight, int offsetX, int offsetY, bool showErrors = true)
+    {
+        if (_playing || _canvas.InteractionInProgress) return false;
+        if (newWidth is < CanvasResize.MinSize or > CanvasResize.MaxSize
+            || newHeight is < CanvasResize.MinSize or > CanvasResize.MaxSize)
+            throw new ArgumentOutOfRangeException(nameof(newWidth), $"画布宽高必须为 {CanvasResize.MinSize}–{CanvasResize.MaxSize}。");
+        if (offsetX is < CanvasResize.MinOffset or > CanvasResize.MaxOffset
+            || offsetY is < CanvasResize.MinOffset or > CanvasResize.MaxOffset)
+            throw new ArgumentOutOfRangeException(nameof(offsetX), $"偏移量必须为 {CanvasResize.MinOffset}–{CanvasResize.MaxOffset}。");
+
+        if (newWidth == ActiveGrid.Width && newHeight == ActiveGrid.Height && offsetX == 0 && offsetY == 0)
+            return false;
+
+        List<AnimationFrame> resizedFrames;
+        try
+        {
+            resizedFrames = CanvasResize.ResizeFrames(_frames, newWidth, newHeight, offsetX, offsetY, _historyBudget);
+        }
+        catch (InvalidOperationException) when (showErrors)
+        {
+            MessageBox.Show(this, UiText.ResizeCanvasPixelLimitError, UiText.ResizeCanvasTitle,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        RecordStructure();
+        _frames = resizedFrames;
+        RefreshCanvasSize();
+        SetDirty();
         return true;
     }
 
     private void ApplyCanvasSize(int w, int h)
     {
-        _grid = new PixelGrid(w, h);
-        _layers = new List<Layer> { new(UiText.DefaultLayerName(1), _grid) };
-        _frames = new List<AnimationFrame> { new(_layers) }; _activeFrame = 0;
         _structureUndo.Clear();
         _historyBudget = new HistoryBudget();
-        _layers[0].SetHistoryBudget(_historyBudget);
-        _activeLayer = 0;
-        _canvas.Layers = _layers;
-        _canvas.Editable = true;
-        RefreshLayerList();
-        _canvas.SetGrid(_grid);
+        _frames = [CreateBlankFrame(w, h)];
+        _activeFrame = 0;
         _manualZoom = false;
-        _canvas.UpdateZoom(CanvasAvailable());
-        UpdateUndoButtons();
-        UpdateSizeLabel();
-        RefreshAnimationControls();
+        RefreshCanvasSize();
         SetDirty();
+    }
+
+    private AnimationFrame CreateBlankFrame(int width, int height)
+    {
+        var layer = new Layer(UiText.DefaultLayerName(1), new PixelGrid(width, height));
+        layer.SetHistoryBudget(_historyBudget);
+        return new AnimationFrame([layer]);
+    }
+
+    private void RefreshCanvasSize()
+    {
+        _timeline?.ClearThumbnails();
+        RefreshLayerList();
+        ActivateLayer();
+        if (!_manualZoom) _canvas.UpdateZoom(CanvasAvailable());
+        else _canvas.SetZoom(_canvas.Zoom);
+        UpdateCanvasPlacement();
+        RestoreSizeSelection();
+        RefreshAnimationControls();
     }
 
     /// <summary>让尺寸下拉框反映当前实际尺寸（预设方形则选中，否则清空选择）。</summary>
     private void RestoreSizeSelection()
     {
-        int idx = Array.IndexOf(PresetSizes, _grid.Width);
-        _sizeCombo.SelectedIndex = (_grid.Height == _grid.Width && idx >= 0) ? idx : -1;
-        UpdateSizeLabel();
+        _updatingSize = true;
+        try
+        {
+            int idx = Array.IndexOf(PresetSizes, ActiveGrid.Width);
+            _sizeCombo.SelectedIndex = (ActiveGrid.Height == ActiveGrid.Width && idx >= 0) ? idx : -1;
+            UpdateSizeLabel();
+        }
+        finally { _updatingSize = false; }
     }
 
     private void UpdateSizeLabel()
     {
-        _sizeLabel.Text = UiText.CurrentSizeLabel(_grid.Width, _grid.Height);
+        _sizeLabel.Text = UiText.CurrentSizeLabel(ActiveGrid.Width, ActiveGrid.Height);
         UpdateStatus();
     }
 
-    /// <summary>自定义尺寸对话框：宽/高文本框 + 校验（4–512，非法弹错误且不应用）。</summary>
-    private sealed class SizeDialog : Form
+    /// <summary>无损扩边 / 裁剪画布对话框：目标宽高、快捷扩边、9 宫格锚点及四边变化预览。</summary>
+    private sealed class ResizeCanvasDialog : Form
     {
-        private readonly TextBox _w = new();
-        private readonly TextBox _h = new();
-        public int ValueWidth { get; private set; }
-        public int ValueHeight { get; private set; }
+        private readonly int _oldWidth;
+        private readonly int _oldHeight;
+        private readonly NumericUpDown _widthInput;
+        private readonly NumericUpDown _heightInput;
+        private readonly Label _previewLabel;
+        private readonly ToolTip _anchorTips = new();
+        private readonly (CanvasAnchor Anchor, PixelButton Button)[] _anchorButtons;
+        private CanvasAnchor _selectedAnchor = CanvasAnchor.Center;
+        private bool _updating;
 
-        public SizeDialog(int curW, int curH)
+        public int ValueWidth => (int)_widthInput.Value;
+        public int ValueHeight => (int)_heightInput.Value;
+        public CanvasAnchor SelectedAnchor => _selectedAnchor;
+
+        public ResizeCanvasDialog(int oldWidth, int oldHeight, int frameCount, int initialWidth, int initialHeight)
         {
-            Text = UiText.CustomSizeTitle;
+            _oldWidth = oldWidth;
+            _oldHeight = oldHeight;
+
+            Text = UiText.ResizeCanvasTitle;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = MinimizeBox = false;
-            ClientSize = new Size(450, 195);
+            ClientSize = new Size(480, 384);
             Font = UiText.CreateUiFont(9F);
 
-            var lblW = new Label { Text = UiText.CustomSizeWidthLabel, Location = new Point(24, 27), AutoSize = true };
-            _w.SetBounds(180, 21, 210, 35);
-            _w.Text = curW.ToString();
-            var lblH = new Label { Text = UiText.CustomSizeHeightLabel, Location = new Point(24, 78), AutoSize = true };
-            _h.SetBounds(180, 72, 210, 35);
-            _h.Text = curH.ToString();
-            var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(180, 132), Size = new Size(105, 36), Tone = PixelButtonTone.Primary };
-            ok.Click += OnOk;
-            var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(300, 132), Size = new Size(105, 36) };
-            Controls.AddRange(new Control[] { lblW, _w, lblH, _h, ok, cancel });
+            var currentLabel = new Label
+            {
+                Text = UiText.ResizeCanvasCurrent(oldWidth, oldHeight, frameCount),
+                Location = new Point(22, 16),
+                AutoSize = true,
+                ForeColor = PixelTheme.TextSecondary,
+            };
+
+            var lblW = new Label { Text = UiText.ResizeCanvasWidthLabel, Location = new Point(22, 50), AutoSize = true };
+            _widthInput = new NumericUpDown
+            {
+                Location = new Point(220, 44),
+                Width = 232,
+                Minimum = CanvasResize.MinSize,
+                Maximum = CanvasResize.MaxSize,
+                Value = Math.Clamp(initialWidth, CanvasResize.MinSize, CanvasResize.MaxSize),
+            };
+
+            var lblH = new Label { Text = UiText.ResizeCanvasHeightLabel, Location = new Point(22, 88), AutoSize = true };
+            _heightInput = new NumericUpDown
+            {
+                Location = new Point(220, 82),
+                Width = 232,
+                Minimum = CanvasResize.MinSize,
+                Maximum = CanvasResize.MaxSize,
+                Value = Math.Clamp(initialHeight, CanvasResize.MinSize, CanvasResize.MaxSize),
+            };
+
+            var quickLabel = new Label
+            {
+                Text = UiText.ResizeCanvasQuickExpandLabel,
+                Location = new Point(22, 126),
+                AutoSize = true,
+                ForeColor = PixelTheme.TextSecondary,
+            };
+
+            PixelButton MakeExpand(string text, int x, int delta)
+            {
+                var btn = new PixelButton { Text = text, Location = new Point(x, 120), Size = new Size(58, 28) };
+                btn.Click += (_, _) => ExpandBy(delta);
+                return btn;
+            }
+            var expand8 = MakeExpand("+8", 162, 8);
+            var expand16 = MakeExpand("+16", 226, 16);
+            var expand32 = MakeExpand("+32", 290, 32);
+            var resetBtn = new PixelButton { Text = UiText.ResizeCanvasResetSize, Location = new Point(354, 120), Size = new Size(98, 28) };
+            resetBtn.Click += (_, _) => SetDimensions(oldWidth, oldHeight);
+
+            var anchorLabel = new Label
+            {
+                Text = UiText.ResizeCanvasAnchorLabel,
+                Location = new Point(22, 174),
+                AutoSize = true,
+            };
+
+            var gridSpecs = new (CanvasAnchor Anchor, string Glyph, int Col, int Row)[]
+            {
+                (CanvasAnchor.TopLeft, "↖", 0, 0),
+                (CanvasAnchor.TopCenter, "↑", 1, 0),
+                (CanvasAnchor.TopRight, "↗", 2, 0),
+                (CanvasAnchor.MiddleLeft, "←", 0, 1),
+                (CanvasAnchor.Center, "•", 1, 1),
+                (CanvasAnchor.MiddleRight, "→", 2, 1),
+                (CanvasAnchor.BottomLeft, "↙", 0, 2),
+                (CanvasAnchor.BottomCenter, "↓", 1, 2),
+                (CanvasAnchor.BottomRight, "↘", 2, 2),
+            };
+
+            var anchorButtons = new List<(CanvasAnchor Anchor, PixelButton Button)>(9);
+            const int gridX = 220;
+            const int gridY = 166;
+            const int cellW = 44;
+            const int cellH = 34;
+            const int gap = 6;
+            foreach (var spec in gridSpecs)
+            {
+                var btn = new PixelButton
+                {
+                    Text = spec.Glyph,
+                    Location = new Point(gridX + spec.Col * (cellW + gap), gridY + spec.Row * (cellH + gap)),
+                    Size = new Size(cellW, cellH),
+                    AccessibleName = UiText.ResizeCanvasAnchorName(spec.Anchor),
+                };
+                _anchorTips.SetToolTip(btn, UiText.ResizeCanvasAnchorName(spec.Anchor));
+                var targetAnchor = spec.Anchor;
+                btn.Click += (_, _) => SelectAnchor(targetAnchor);
+                anchorButtons.Add((spec.Anchor, btn));
+                Controls.Add(btn);
+            }
+            _anchorButtons = anchorButtons.ToArray();
+
+            _previewLabel = new Label
+            {
+                Location = new Point(22, 294),
+                Width = 436,
+                Height = 24,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = PixelTheme.TextSecondary,
+            };
+
+            var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(242, 332), Size = new Size(100, 34), Tone = PixelButtonTone.Primary };
+            var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(352, 332), Size = new Size(100, 34) };
+
+            _widthInput.ValueChanged += (_, _) => UpdatePreview();
+            _heightInput.ValueChanged += (_, _) => UpdatePreview();
+
+            Controls.AddRange(new Control[]
+            {
+                currentLabel, lblW, _widthInput, lblH, _heightInput,
+                quickLabel, expand8, expand16, expand32, resetBtn,
+                anchorLabel, _previewLabel, ok, cancel
+            });
+            AcceptButton = ok;
+            CancelButton = cancel;
+            PixelTheme.ApplyThemeTree(this);
+            SelectAnchor(CanvasAnchor.Center);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _anchorTips.Dispose();
+            base.Dispose(disposing);
+        }
+
+        private void ExpandBy(int delta)
+        {
+            SetDimensions((int)_widthInput.Value + delta, (int)_heightInput.Value + delta);
+        }
+
+        private void SetDimensions(int width, int height)
+        {
+            _updating = true;
+            try
+            {
+                _widthInput.Value = Math.Clamp(width, CanvasResize.MinSize, CanvasResize.MaxSize);
+                _heightInput.Value = Math.Clamp(height, CanvasResize.MinSize, CanvasResize.MaxSize);
+            }
+            finally { _updating = false; }
+            UpdatePreview();
+        }
+
+        private void SelectAnchor(CanvasAnchor anchor)
+        {
+            _selectedAnchor = anchor;
+            foreach (var (item, btn) in _anchorButtons)
+                btn.Active = item == anchor;
+            UpdatePreview();
+        }
+
+        private void UpdatePreview()
+        {
+            if (_updating) return;
+            int newW = (int)_widthInput.Value;
+            int newH = (int)_heightInput.Value;
+            if (newW == _oldWidth && newH == _oldHeight)
+            {
+                _previewLabel.Text = UiText.ResizeCanvasUnchanged;
+                _previewLabel.ForeColor = PixelTheme.TextSecondary;
+                return;
+            }
+            var (offsetX, offsetY) = CanvasResize.ComputeOffset(_oldWidth, _oldHeight, newW, newH, _selectedAnchor);
+            var (left, right, top, bottom) = CanvasResize.ComputeMarginDeltas(_oldWidth, _oldHeight, newW, newH, offsetX, offsetY);
+            _previewLabel.Text = UiText.ResizeCanvasPreview(left, right, top, bottom);
+            _previewLabel.ForeColor = (left < 0 || right < 0 || top < 0 || bottom < 0)
+                ? PixelTheme.GoldAccent
+                : PixelTheme.TextSecondary;
+        }
+    }
+
+    /// <summary>选区最近邻缩放对话框：目标宽高、锁定宽高比与快捷倍率。</summary>
+    private sealed class ScaleSelectionDialog : Form
+    {
+        private readonly NumericUpDown _widthInput;
+        private readonly NumericUpDown _heightInput;
+        private readonly PixelCheckBox _lockAspect;
+        private readonly int _sourceWidth;
+        private readonly int _sourceHeight;
+        private readonly int _maxWidth;
+        private readonly int _maxHeight;
+        private bool _updating;
+
+        public int ValueWidth => (int)_widthInput.Value;
+        public int ValueHeight => (int)_heightInput.Value;
+
+        public ScaleSelectionDialog(int sourceWidth, int sourceHeight, int maxWidth, int maxHeight)
+        {
+            _sourceWidth = sourceWidth;
+            _sourceHeight = sourceHeight;
+            _maxWidth = maxWidth;
+            _maxHeight = maxHeight;
+
+            Text = UiText.ScaleSelectionTitle;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = MinimizeBox = false;
+            ClientSize = new Size(450, 266);
+            Font = UiText.CreateUiFont(9F);
+
+            var currentLabel = new Label
+            {
+                Text = UiText.ScaleSelectionCurrent(sourceWidth, sourceHeight),
+                Location = new Point(24, 18),
+                AutoSize = true,
+                ForeColor = PixelTheme.TextSecondary,
+            };
+            var lblW = new Label { Text = UiText.ScaleSelectionWidthLabel(maxWidth), Location = new Point(24, 54), AutoSize = true };
+            _widthInput = new NumericUpDown
+            {
+                Location = new Point(210, 48),
+                Width = 196,
+                Minimum = 1,
+                Maximum = maxWidth,
+                Value = Math.Clamp(sourceWidth, 1, maxWidth),
+            };
+            var lblH = new Label { Text = UiText.ScaleSelectionHeightLabel(maxHeight), Location = new Point(24, 96), AutoSize = true };
+            _heightInput = new NumericUpDown
+            {
+                Location = new Point(210, 90),
+                Width = 196,
+                Minimum = 1,
+                Maximum = maxHeight,
+                Value = Math.Clamp(sourceHeight, 1, maxHeight),
+            };
+            _lockAspect = new PixelCheckBox
+            {
+                Text = UiText.ScaleSelectionLockAspect,
+                Location = new Point(24, 134),
+                AutoSize = true,
+                Checked = true,
+            };
+            var presetsLabel = new Label
+            {
+                Text = UiText.ScaleSelectionPresetsLabel,
+                Location = new Point(24, 174),
+                AutoSize = true,
+                ForeColor = PixelTheme.TextSecondary,
+            };
+
+            PixelButton MakePreset(string label, int x, double factor)
+            {
+                var btn = new PixelButton { Text = label, Location = new Point(x, 168), Size = new Size(64, 30) };
+                btn.Click += (_, _) => ApplyFactor(factor);
+                return btn;
+            }
+            var preset50 = MakePreset("50%", 156, 0.5);
+            var preset200 = MakePreset("200%", 228, 2.0);
+            var preset300 = MakePreset("300%", 300, 3.0);
+
+            var ok = new PixelButton { Text = UiText.Ok, DialogResult = DialogResult.OK, Location = new Point(196, 214), Size = new Size(98, 34), Tone = PixelButtonTone.Primary };
+            var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(308, 214), Size = new Size(98, 34) };
+
+            _widthInput.ValueChanged += (_, _) => OnWidthChanged();
+            _heightInput.ValueChanged += (_, _) => OnHeightChanged();
+
+            Controls.AddRange(new Control[]
+            {
+                currentLabel, lblW, _widthInput, lblH, _heightInput,
+                _lockAspect, presetsLabel, preset50, preset200, preset300, ok, cancel
+            });
             AcceptButton = ok;
             CancelButton = cancel;
             PixelTheme.ApplyThemeTree(this);
         }
 
-        private void OnOk(object? sender, EventArgs e)
+        private void OnWidthChanged()
         {
-            if (!int.TryParse(_w.Text.Trim(), out int w) || !int.TryParse(_h.Text.Trim(), out int h)
-                || w < 4 || w > 512 || h < 4 || h > 512)
+            if (_updating || !_lockAspect.Checked) return;
+            _updating = true;
+            try
             {
-                MessageBox.Show(this, UiText.CustomSizeInvalidMessage, UiText.CustomSizeInvalidTitle,
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                DialogResult = DialogResult.None;   // 校验不通过：不关闭对话框
-                return;
+                int scaledH = (int)Math.Round((double)_widthInput.Value * _sourceHeight / _sourceWidth, MidpointRounding.AwayFromZero);
+                _heightInput.Value = Math.Clamp(scaledH, 1, _maxHeight);
             }
-            ValueWidth = w;
-            ValueHeight = h;
+            finally { _updating = false; }
+        }
+
+        private void OnHeightChanged()
+        {
+            if (_updating || !_lockAspect.Checked) return;
+            _updating = true;
+            try
+            {
+                int scaledW = (int)Math.Round((double)_heightInput.Value * _sourceWidth / _sourceHeight, MidpointRounding.AwayFromZero);
+                _widthInput.Value = Math.Clamp(scaledW, 1, _maxWidth);
+            }
+            finally { _updating = false; }
+        }
+
+        private void ApplyFactor(double factor)
+        {
+            _updating = true;
+            try
+            {
+                int w = (int)Math.Round(_sourceWidth * factor, MidpointRounding.AwayFromZero);
+                int h = (int)Math.Round(_sourceHeight * factor, MidpointRounding.AwayFromZero);
+                _widthInput.Value = Math.Clamp(w, 1, _maxWidth);
+                _heightInput.Value = Math.Clamp(h, 1, _maxHeight);
+            }
+            finally { _updating = false; }
         }
     }
 
@@ -1121,7 +1897,6 @@ public sealed partial class MainForm : Form
     private bool StepHistory(bool redo)
     {
         if (_playing || _canvas.InteractionInProgress) return false;
-        SyncCurrentFrame();
         var best = BestPixelHistory(redo);
         bool structure = redo ? _structureUndo.CanRedo : _structureUndo.CanUndo;
         if (best is null && !structure) return false;
@@ -1130,18 +1905,20 @@ public sealed partial class MainForm : Form
             (redo ? _structureUndo.RedoSeq < pixelSeq : _structureUndo.UndoSeq > pixelSeq));
         if (structureFirst)
         {
-            var current = CaptureStructure();
+            var current = _structureUndo.Capture(_frames, _activeFrame);
             RestoreStructureSnapshot(redo ? _structureUndo.Redo(current) : _structureUndo.Undo(current));
         }
         else
         {
             int frameIndex = best!.Value.Item1, layerIndex = best.Value.Item2;
             if (frameIndex != _activeFrame) SwitchFrame(frameIndex);
-            if (layerIndex != _activeLayer) { _activeLayer = layerIndex; ActivateLayer(); }
-            var layer = _layers[layerIndex];
-            int[] current = layer.Grid.Snapshot();
-            layer.Grid.Restore(redo ? layer.History.Redo(current) : layer.History.Undo(current));
-            _canvas.RefreshFromData();
+            if (layerIndex != ActiveLayerIndex)
+            {
+                ActiveLayerIndex = layerIndex;
+                RefreshLayerList();
+                ActivateLayer();
+            }
+            return StepPixelHistory(ActiveLayers[layerIndex], redo);
         }
         UpdateUndoButtons();
         SetDirty();
@@ -1168,22 +1945,58 @@ public sealed partial class MainForm : Form
 
     private void UpdateUndoButtons()
     {
-        _undoButton.Enabled = _history.CanUndo || _structureUndo.CanUndo;
-        _redoButton.Enabled = _history.CanRedo || _structureUndo.CanRedo;
+        _undoButton.Enabled = _structureUndo.CanUndo || BestPixelHistory(redo: false) is not null;
+        _redoButton.Enabled = _structureUndo.CanRedo || BestPixelHistory(redo: true) is not null;
+    }
+
+    private bool StepPixelHistory(Layer layer, bool redo)
+    {
+        var history = layer.History;
+        if (redo ? !history.CanRedo : !history.CanUndo) return false;
+        int[] current = layer.Grid.Snapshot();
+        layer.Grid.Restore(redo ? history.Redo(current) : history.Undo(current));
+        RefreshAfterPixelChange();
+        return true;
+    }
+
+    private void ClearRedoBranch()
+    {
+        _structureUndo.ClearRedo();
+        foreach (var frame in _frames)
+            foreach (var layer in frame.Layers)
+                layer.History.ClearRedo();
+    }
+
+    private void CommitPixelChange(Layer layer, int[] before)
+    {
+        ClearRedoBranch();
+        layer.History.Commit(before);
+    }
+
+    private void RefreshAfterPixelChange()
+    {
+        _canvas.RefreshFromData();
+        UpdateUndoButtons();
+        SetDirty();
     }
 
     private void ClearCanvas()
     {
-        if (!_layers[_activeLayer].Visible) return;
-        if (!HasAnyPixel(_grid)) return;         // 已是空画布：不必弹确认框，也不产生历史步骤
+        if (!ActiveLayers[ActiveLayerIndex].Visible) return;
+        if (!HasAnyPixel(ActiveGrid)) return;         // 已是空画布：不必弹确认框，也不产生历史步骤
         if (MessageBox.Show(this, UiText.ClearLayerConfirm, UiText.ClearLayerTitle,
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-        int[] before = _grid.Snapshot();
-        _grid.Clear();
-        _canvas.RefreshFromData();
-        _history.Commit(before);
-        UpdateUndoButtons();
-        SetDirty();
+        ClearLayerPixels(ActiveLayer);
+    }
+
+    private bool ClearLayerPixels(Layer layer)
+    {
+        if (!HasAnyPixel(layer.Grid)) return false;
+        int[] before = layer.Grid.Snapshot();
+        layer.Grid.Clear();
+        CommitPixelChange(layer, before);
+        RefreshAfterPixelChange();
+        return true;
     }
 
     private static bool HasAnyPixel(PixelGrid grid)
@@ -1195,52 +2008,59 @@ public sealed partial class MainForm : Form
 
     // ---------- 工程保存 / 载入 ----------
 
-    private void SaveProject()
+    private void SaveProject() => TrySaveProject();
+
+    private void SaveProjectAs() => TrySaveProject(saveAs: true);
+
+    private bool TrySaveProject(bool saveAs = false)
     {
-        if (!EnsureProjectPath()) return;
-        if (!TryWriteProject(_projectPath!)) return;
+        string? path = _projectPath;
+        byte[]? expected = _projectFingerprint;
+        if (saveAs || path is null)
+        {
+            using var dialog = new SaveFileDialog
+            {
+                Filter = UiText.ProjectFileFilter,
+                InitialDirectory = OutputPaths.DirectoryPath(".pxproj", _frames.Count > 1),
+                FileName = path is null ? UiText.DefaultProjectFileName : Path.GetFileName(path),
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+            path = dialog.FileName;
+            try { expected = Fingerprint(path); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, UiText.CannotCheckTargetFile(ex.Message), UiText.SaveProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+        }
+        try
+        {
+            SaveBoundProject(path, expected);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, UiText.SaveFailed(ex.Message), UiText.SaveProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+    }
+
+    private void SaveBoundProject(string path, byte[]? expected)
+    {
+        if (!SameFingerprint(expected, Fingerprint(path)))
+            throw new IOException(UiText.ProjectChangedExternally);
+        WriteDocument(path, overwrite: expected is not null);
+        _projectFingerprint = Fingerprint(path) ?? throw new IOException(UiText.ProjectVerifyAfterSaveFailed);
+        _projectPath = path;
         _dirty = false;
         DeleteOwnRecovery();
         UpdateTitle();
+        RecordRecentProject(path);
     }
 
-    private void SaveProjectAs()
-    {
-        using var dialog = new SaveFileDialog
-        {
-            Filter = UiText.ProjectFileFilter,
-            InitialDirectory = OutputPaths.DirectoryPath(".pxproj", _frames.Count > 1),
-            FileName = _projectPath is null ? UiText.DefaultProjectFileName : Path.GetFileName(_projectPath),
-        };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        byte[]? expected;
-        try { expected = Fingerprint(dialog.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, UiText.CannotCheckTargetFile(ex.Message), UiText.SaveProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-        if (!TryWriteProject(dialog.FileName, expected, useCurrentFingerprint: false)) return;
-        _projectPath = dialog.FileName;
-        _dirty = false;
-        DeleteOwnRecovery();
-        UpdateTitle();
-    }
+    private void WriteDocument(string path, bool overwrite) =>
+        ProjectFile.Save(path, ActiveLayers, ActiveLayerIndex, _palette, overwrite, _frames, _activeFrame, _fps);
 
-    /// <summary>确保已有工程路径；没有则弹出保存对话框并记录（用户取消返回 false）。</summary>
-    private bool EnsureProjectPath()
-    {
-        if (_projectPath != null) return true;
-        using var dlg = new SaveFileDialog
-        {
-            Filter = UiText.ProjectFileFilter,
-            InitialDirectory = OutputPaths.DirectoryPath(".pxproj", _frames.Count > 1),
-            FileName = UiText.DefaultProjectFileName,
-        };
-        if (dlg.ShowDialog(this) != DialogResult.OK) return false;
-        try { _projectFingerprint = Fingerprint(dlg.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, UiText.CannotCheckTargetFile(ex.Message), UiText.SaveProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return false; }
-        _projectPath = dlg.FileName;
-        return true;
-    }
-
-    /// <summary>写入工程文件；失败弹错误提示并返回 false（保留路径便于重试）。</summary>
     private static byte[]? Fingerprint(string path)
     {
         try
@@ -1256,28 +2076,19 @@ public sealed partial class MainForm : Form
     private static bool SameFingerprint(byte[]? a, byte[]? b) =>
         a is null ? b is null : b is not null && CryptographicOperations.FixedTimeEquals(a, b);
 
-    private void WriteProjectChecked(string path, byte[]? expected)
+    private sealed class ProjectChangedWhileReadingException : IOException
     {
-        if (!SameFingerprint(expected, Fingerprint(path)))
-            throw new IOException(UiText.ProjectChangedExternally);
-        SyncCurrentFrame();
-        ProjectFile.Save(path, _layers, _activeLayer, _palette, overwrite: expected is not null, frames: _frames, activeFrame: _activeFrame, framesPerSecond: _fps);
-        _projectFingerprint = Fingerprint(path) ?? throw new IOException(UiText.ProjectVerifyAfterSaveFailed);
+        public ProjectChangedWhileReadingException() : base(UiText.ProjectChangedWhileReading) { }
     }
 
-    private bool TryWriteProject(string path, byte[]? expected = null, bool useCurrentFingerprint = true)
+    private static (ProjectFile.LoadResult Project, byte[] Fingerprint) ReadProjectChecked(string path)
     {
-        try
-        {
-            WriteProjectChecked(path, useCurrentFingerprint ? _projectFingerprint : expected);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, UiText.SaveFailed(ex.Message), UiText.SaveProjectTitle,
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return false;
-        }
+        byte[]? before = Fingerprint(path);
+        var project = ProjectFile.TryLoad(path, out string error) ?? throw new InvalidDataException(error);
+        byte[]? after = Fingerprint(path);
+        if (before is null || after is null || !SameFingerprint(before, after))
+            throw new ProjectChangedWhileReadingException();
+        return (project, after);
     }
 
     private void OpenProject()
@@ -1287,68 +2098,67 @@ public sealed partial class MainForm : Form
             Filter = UiText.ProjectFileFilter,
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        OpenProjectFromPath(dlg.FileName, confirmDiscard: true, showErrors: true);
+    }
 
-        if (_dirty)
+    internal bool OpenProjectFromPath(string path, bool confirmDiscard = true, bool showErrors = true)
+    {
+        if (confirmDiscard && _dirty)
         {
             var choice = MessageBox.Show(this, UiText.UnsavedChangesPrompt, UiText.OpenProjectTitle,
                 MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-            if (choice == DialogResult.Cancel) return;
-            if (choice == DialogResult.Yes)
-            {
-                if (!EnsureProjectPath() || !TryWriteProject(_projectPath!)) return;
-                _dirty = false;
-                UpdateTitle();
-            }
+            if (choice == DialogResult.Cancel) return false;
+            if (choice == DialogResult.Yes && !TrySaveProject()) return false;
         }
 
-        byte[]? before;
-        try { before = Fingerprint(dlg.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, UiText.CannotInspectProject(ex.Message), UiText.OpenProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-        var result = ProjectFile.TryLoad(dlg.FileName, out string error);
-        if (result is null)
+        string fullPath = Path.GetFullPath(path);
+        (ProjectFile.LoadResult Project, byte[] Fingerprint) loaded;
+        try { loaded = ReadProjectChecked(fullPath); }
+        catch (Exception ex)
         {
-            MessageBox.Show(this, UiText.CannotOpenProject(error), UiText.OpenProjectTitle,
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;                              // 校验失败：当前画布保持不变
+            if (showErrors)
+            {
+                var (message, icon) = ex switch
+                {
+                    ProjectChangedWhileReadingException => (ex.Message, MessageBoxIcon.Warning),
+                    InvalidDataException => (UiText.CannotOpenProject(ex.Message), MessageBoxIcon.Error),
+                    _ => (UiText.CannotInspectProject(ex.Message), MessageBoxIcon.Error),
+                };
+                MessageBox.Show(this, message, UiText.OpenProjectTitle, MessageBoxButtons.OK, icon);
+            }
+            return false;
         }
-
-        byte[]? after;
-        try { after = Fingerprint(dlg.FileName); }
-        catch (Exception ex) { MessageBox.Show(this, UiText.CannotInspectProject(ex.Message), UiText.OpenProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-        if (before is null || !SameFingerprint(before, after)) { MessageBox.Show(this, UiText.ProjectChangedWhileReading, UiText.OpenProjectTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-        ApplyLoadedProject(result, dlg.FileName, after!);
+        ApplyLoadedProject(loaded.Project, fullPath, loaded.Fingerprint);
+        return true;
     }
 
     private void ApplyLoadedProject(ProjectFile.LoadResult result, string path, byte[] fingerprint)
     {
         DeleteOwnRecovery();
+        ApplyDocument(result, path, fingerprint);
+        RecordRecentProject(path);
+    }
+
+    private void ApplyDocument(ProjectFile.LoadResult result, string? path, byte[]? fingerprint, string? undoPath = null)
+    {
         _frames = result.Frames;
         _activeFrame = result.ActiveFrame;
         _fps = result.FramesPerSecond;
-        _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps);
-        _grid = result.Grid;
-        _layers = result.Layers;
+        _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps, _frames);
         _historyBudget = new HistoryBudget();
         foreach (var frame in _frames) foreach (var layer in frame.Layers) layer.SetHistoryBudget(_historyBudget);
+        if (undoPath is not null && result.RecoveryGeneration is { } generation)
+            UndoJournal.TryLoad(undoPath, _frames, out _, generation);
         _structureUndo.Clear();
-        _activeLayer = result.ActiveLayer;
         _palette = result.Palette;
-        _canvas.Layers = _layers;
-        _canvas.Editable = _layers[_activeLayer].Visible;
-        RefreshLayerList();
         _projectPath = path;
         _projectFingerprint = fingerprint;
-        _dirty = false;
-
-        _canvas.SetGrid(_grid);
+        _dirty = path is null;
         _manualZoom = false;
-        _canvas.UpdateZoom(CanvasAvailable());
         SetCurrentColor(Argb.FromRgbHex(_palette[0]));
         RebuildPaletteUi();
-        RestoreSizeSelection();
-        UpdateUndoButtons();
+        RefreshCanvasSize();
         UpdateTitle();
-        RefreshAnimationControls();
     }
 
     // ---------- 导出 PNG ----------
@@ -1361,7 +2171,7 @@ public sealed partial class MainForm : Form
         {
             Filter = animation ? UiText.ExportFilterAnimation : UiText.ExportFilterStatic,
             InitialDirectory = OutputPaths.DirectoryPath(animation ? ".gif" : ".png", animation),
-            FileName = $"pixel-art-{_grid.Width}x{_grid.Height}" + (animation ? ".gif" : ".png"),
+            FileName = $"pixel-art-{ActiveGrid.Width}x{ActiveGrid.Height}" + (animation ? ".gif" : ".png"),
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
@@ -1370,25 +2180,23 @@ public sealed partial class MainForm : Form
             if (string.Equals(Path.GetExtension(dlg.FileName), ".svg", StringComparison.OrdinalIgnoreCase))
             {
                 // SVG 是矢量的，不需要放大倍数；导出当前帧的可见图层
-                SyncCurrentFrame();
-                SvgExport.Save(dlg.FileName, FrameComposite.Flatten(_layers, _grid.Width, _grid.Height), _grid.Width, _grid.Height, overwrite: true);
+                SvgExport.Save(dlg.FileName, FrameComposite.Flatten(ActiveLayers, ActiveGrid.Width, ActiveGrid.Height), ActiveGrid.Width, ActiveGrid.Height, overwrite: true);
                 return;
             }
             if (string.Equals(Path.GetExtension(dlg.FileName), ".gif", StringComparison.OrdinalIgnoreCase))
             {
                 if (!AskGifPalette(out var gifPalette)) return;
-                SyncCurrentFrame();
                 GifExport.Save(dlg.FileName, _frames, _fps, scale, overwrite: true, palette: gifPalette);
                 return;
             }
-            using var bmp = new Bitmap(_grid.Width * scale, _grid.Height * scale, PixelFormat.Format32bppArgb);
+            using var bmp = new Bitmap(ActiveGrid.Width * scale, ActiveGrid.Height * scale, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
             {
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;   // 最近邻放大
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 g.DrawImage(_canvas.NativeBitmap,
                     new Rectangle(0, 0, bmp.Width, bmp.Height),
-                    new Rectangle(0, 0, _grid.Width, _grid.Height),
+                    new Rectangle(0, 0, ActiveGrid.Width, ActiveGrid.Height),
                     GraphicsUnit.Pixel);
             }
             AtomicFile.Write(dlg.FileName, stream => bmp.Save(stream, ImageFormat.Png), overwrite: true);
@@ -1460,6 +2268,11 @@ public sealed partial class MainForm : Form
         if (_immersive && e.KeyCode == Keys.Escape)
         { ToggleImmersive(); e.Handled = true; e.SuppressKeyPress = true; return; }
         if (ActiveControl is TextBoxBase or NumericUpDown or ComboBox) return;   // 文本输入时不抢按键
+        if (e.KeyCode == Keys.ShiftKey) _canvas.SetShapeConstrain(true);
+        if (!e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.Escape && _canvas.SelectionBounds.HasValue && !_canvas.InteractionInProgress)
+        { _canvas.ClearSelection(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (!e.Control && !e.Alt && !e.Shift && e.KeyCode is Keys.Delete or Keys.Back && _canvas.SelectionBounds.HasValue && _canvas.Editable && !_canvas.InteractionInProgress)
+        { DeleteSelectionUi(); e.Handled = true; e.SuppressKeyPress = true; return; }
 
         if (e.KeyCode == Keys.F2 && !e.Control && !e.Alt && !e.Shift)
         {
@@ -1468,7 +2281,7 @@ public sealed partial class MainForm : Form
                     _statusText?.Text,
                     Argb.ToRgbHex(_currentColor),
                     _brushSize.Value,
-                    _layers[_activeLayer].Visible,
+                    ActiveLayers[ActiveLayerIndex].Visible,
                     _mirrorHCheck.Checked,
                     _mirrorVCheck.Checked,
                     _gridCheck.Checked,
@@ -1484,19 +2297,21 @@ public sealed partial class MainForm : Form
         {
             switch (e.KeyCode)
             {
+                case Keys.O: ShowRecentProjectsMenu(); break;
                 case Keys.N: AddLayer(); break;
                 case Keys.S: SaveProjectAs(); break;
                 case Keys.G: ChooseGradientEndColor(); break;
                 case Keys.Delete: DeleteLayer(); break;
                 case Keys.H: ToggleLayerVisibility(); break;
+                case Keys.L: RenameLayerUi(); break;
+                case Keys.J: DuplicateLayer(); break;
+                case Keys.E: MergeLayerDown(); break;
                 case Keys.R: OpenReferenceImage(); break;
                 case Keys.T: _referenceVisible.Checked = !_referenceVisible.Checked; break;
                 case Keys.X: _scaleCombo.SelectedIndex = (_scaleCombo.SelectedIndex + 1) % _scaleCombo.Items.Count; break;
                 case Keys.P: _placementCombo.SelectedIndex = 1 - _placementCombo.SelectedIndex; break;
                 case Keys.D:
-                    using (var dialog = new SizeDialog(_grid.Width, _grid.Height))
-                        if (dialog.ShowDialog(this) == DialogResult.OK) ChangeSize(dialog.ValueWidth, dialog.ValueHeight);
-                    RestoreSizeSelection();
+                    ShowResizeCanvasDialog();
                     break;
                 default: goto OtherShortcuts;
             }
@@ -1504,6 +2319,21 @@ public sealed partial class MainForm : Form
         }
         if (e.Control && e.Alt && !e.Shift && e.KeyCode is Keys.Up or Keys.Down)
         { MoveLayer(e.KeyCode == Keys.Up ? 1 : -1); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && e.Alt && !e.Shift)
+        {
+            switch (e.KeyCode)
+            {
+                case Keys.H: TransformSelectionUi(SelectionTransformKind.FlipHorizontal); break;
+                case Keys.V: TransformSelectionUi(SelectionTransformKind.FlipVertical); break;
+                case Keys.Left: TransformSelectionUi(SelectionTransformKind.Rotate90Ccw); break;
+                case Keys.Right: TransformSelectionUi(SelectionTransformKind.Rotate90Cw); break;
+                case Keys.R: TransformSelectionUi(SelectionTransformKind.Rotate180); break;
+                case Keys.S: ScaleSelectionUi(); break;
+                default: goto AfterControlAltShortcuts;
+            }
+            e.Handled = true; e.SuppressKeyPress = true; return;
+        }
+    AfterControlAltShortcuts:
         if (e.Alt && !e.Control && !e.Shift && e.KeyCode is Keys.Up or Keys.Down)
         {
             _referenceOpacity.Value = Math.Clamp(_referenceOpacity.Value + (e.KeyCode == Keys.Up ? 5 : -5), _referenceOpacity.Minimum, _referenceOpacity.Maximum);
@@ -1529,8 +2359,11 @@ public sealed partial class MainForm : Form
         if (e.Control && e.KeyCode == Keys.Y) { DoRedo(); e.Handled = true; return; }
         if (e.Control && e.KeyCode == Keys.S) { SaveProject(); e.Handled = true; return; }
         if (e.Control && e.KeyCode == Keys.O) { OpenProject(); e.Handled = true; return; }
-        if (e.Control && e.KeyCode == Keys.C) { _canvas.CopySelection(); e.Handled = true; e.SuppressKeyPress = true; return; }
-        if (e.Control && e.KeyCode == Keys.V) { SetTool(ToolKind.Selection); _canvas.PasteSelection(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && !e.Shift && !e.Alt && e.KeyCode == Keys.A) { SelectAllUi(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && !e.Shift && !e.Alt && e.KeyCode == Keys.D) { if (!_canvas.InteractionInProgress) _canvas.ClearSelection(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && !e.Shift && !e.Alt && e.KeyCode == Keys.X) { CutSelectionUi(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && !e.Shift && !e.Alt && e.KeyCode == Keys.C) { CopySelectionUi(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && !e.Shift && !e.Alt && e.KeyCode == Keys.V) { PasteSelectionUi(); e.Handled = true; e.SuppressKeyPress = true; return; }
         if (e.Control || e.Alt) return;
 
         switch (e.KeyCode)
@@ -1544,6 +2377,7 @@ public sealed partial class MainForm : Form
             case Keys.O: SetTool(ToolKind.Ellipse); break;
             case Keys.M: SetTool(ToolKind.Selection); break;
             case Keys.D: SetTool(ToolKind.Gradient); break;
+            case Keys.U: _shapeFilledCheck.Checked = !_shapeFilledCheck.Checked; break;
             case Keys.C: AddCustomColor(); break;
             case Keys.F: FitCanvas(); break;
             case Keys.H: _mirrorHCheck.Checked = !_mirrorHCheck.Checked; break;
@@ -1557,10 +2391,10 @@ public sealed partial class MainForm : Form
                 SetCurrentColor(Argb.FromRgbHex(_palette[next]));
                 break;
             case Keys.OemOpenBrackets:
-                if (_activeLayer > 0) { _activeLayer--; RefreshLayerList(); ActivateLayer(); }
+                if (ActiveLayerIndex > 0) { ActiveLayerIndex--; RefreshLayerList(); ActivateLayer(); }
                 break;
             case Keys.OemCloseBrackets:
-                if (_activeLayer + 1 < _layers.Count) { _activeLayer++; RefreshLayerList(); ActivateLayer(); }
+                if (ActiveLayerIndex + 1 < ActiveLayers.Count) { ActiveLayerIndex++; RefreshLayerList(); ActivateLayer(); }
                 break;
             case Keys.Oemplus: case Keys.Add: _brushSize.Value = Math.Min(_brushSize.Maximum, _brushSize.Value + 1); break;
             case Keys.OemMinus: case Keys.Subtract: _brushSize.Value = Math.Max(_brushSize.Minimum, _brushSize.Value - 1); break;
@@ -1573,6 +2407,7 @@ public sealed partial class MainForm : Form
         SuspendLayout();
         if (!_immersive)
         {
+            TrackNormalWindowBounds();
             _leftWasVisible = Visible ? _leftSidebar.Visible : (_leftHandle is PixelEdgeToggle lt && lt.PanelVisible);
             _rightWasVisible = Visible ? _rightSidebar.Visible : (_rightHandle is PixelEdgeToggle rt && rt.PanelVisible);
             _bottomWasVisible = Visible ? _animationBar.Visible : (_bottomHandle is PixelEdgeToggle bt && bt.PanelVisible);
@@ -1590,12 +2425,9 @@ public sealed partial class MainForm : Form
             WindowState = FormWindowState.Normal;
             FormBorderStyle = _previousBorder;
             _leftDock.Visible = _rightDock.Visible = _bottomDock.Visible = true;
-            _leftSidebar.Visible = _leftWasVisible;
-            _rightSidebar.Visible = _rightWasVisible;
-            _animationBar.Visible = _bottomWasVisible;
-            if (_leftHandle is PixelEdgeToggle lt) lt.PanelVisible = _leftWasVisible;
-            if (_rightHandle is PixelEdgeToggle rt) rt.PanelVisible = _rightWasVisible;
-            if (_bottomHandle is PixelEdgeToggle bt) bt.PanelVisible = _bottomWasVisible;
+            _setLeftVisible(_leftWasVisible);
+            _setRightVisible(_rightWasVisible);
+            _setBottomVisible(_bottomWasVisible);
             _commandBar.Visible = _statusBar.Visible = true;
             WindowState = _previousWindowState;
             _immersive = false;
@@ -1697,11 +2529,13 @@ public sealed partial class MainForm : Form
     {
         base.OnKeyUp(e);
         if (e.KeyCode == Keys.Space) _canvas.SetPanModifier(false);
+        if (e.KeyCode == Keys.ShiftKey) _canvas.SetShapeConstrain(false);
     }
 
     protected override void OnDeactivate(EventArgs e)
     {
         _canvas.SetPanModifier(false);
+        _canvas.SetShapeConstrain(false);
         base.OnDeactivate(e);
     }
 
@@ -1718,12 +2552,13 @@ public sealed partial class MainForm : Form
         if (e.Cancel) return;
         if (_closingForUpdate)
         {
+            SaveUiPreferences();
             ReleaseRecoveryLockOnly();
             return;
         }
         if (_playing) ToggleAnimation();
 
-        if (!_dirty) { CloseRecovery(); return; }
+        if (!_dirty) { SaveUiPreferences(); CloseRecovery(); return; }
 
         var choice = MessageBox.Show(this, UiText.UnsavedChangesPrompt, UiText.CloseAppTitle,
             MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
@@ -1731,13 +2566,13 @@ public sealed partial class MainForm : Form
         {
             e.Cancel = true;
         }
-        else if (choice == DialogResult.Yes)
+        else if (choice == DialogResult.Yes && !TrySaveProject())
+            e.Cancel = true;
+        if (!e.Cancel)
         {
-            if (!EnsureProjectPath()) { e.Cancel = true; return; }   // 用户在保存对话框取消
-            if (!TryWriteProject(_projectPath!)) e.Cancel = true;    // 保存失败：不丢失数据
-            else _dirty = false;
+            SaveUiPreferences();
+            CloseRecovery();
         }
-        if (!e.Cancel) CloseRecovery();
     }
 
     protected override void OnShown(EventArgs e)
@@ -1746,109 +2581,14 @@ public sealed partial class MainForm : Form
         _canvas.UpdateZoom(CanvasAvailable());
         _recoveryPending = true;
         StartMcpPipe();
-        try { InitializeRecovery(); }
+        try
+        {
+            if (_initialProjectPath is not null)
+                OpenProjectFromPath(_initialProjectPath, confirmDiscard: false, showErrors: true);
+            InitializeRecovery();
+        }
         finally { _recoveryPending = false; }
         BeginInvoke(new Action(() => _ = CheckForUpdatesOnStartupAsync()));
     }
 
-    private void InitializeRecovery()
-    {
-        try
-        {
-            Directory.CreateDirectory(_recoveryDirectory);
-            _recoveryLock = new FileStream(Path.ChangeExtension(RecoveryPath, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            foreach (string candidate in Directory.GetFiles(_recoveryDirectory, "*.pxproj").OrderByDescending(File.GetLastWriteTimeUtc))
-            {
-                if (string.Equals(candidate, RecoveryPath, StringComparison.OrdinalIgnoreCase)) continue;
-                FileStream candidateLock;
-                try { candidateLock = new FileStream(Path.ChangeExtension(candidate, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-                catch (IOException) { continue; }
-                using (candidateLock)
-                {
-                    var choice = MessageBox.Show(this, UiText.RecoveryPromptBody(File.GetLastWriteTime(candidate)), UiText.RecoveryPromptTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                    if (choice != DialogResult.Yes) break;
-                    var result = ProjectFile.TryLoad(candidate, out string error);
-                    if (result is null) { MessageBox.Show(this, UiText.RecoveryFailed(error), UiText.RecoveryFailedTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); break; }
-                    // 先写入当前会话的副本，确认成功后才移除旧副本。
-                    ProjectFile.Save(RecoveryPath, result.Layers, result.ActiveLayer, result.Palette, frames: result.Frames, activeFrame: result.ActiveFrame, framesPerSecond: result.FramesPerSecond);
-                    _frames = result.Frames; _activeFrame = result.ActiveFrame; _fps = result.FramesPerSecond;
-                    _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps);
-                    _layers = result.Layers;
-                    _historyBudget = new HistoryBudget();
-                    foreach (var frame in _frames) foreach (var layer in frame.Layers) layer.SetHistoryBudget(_historyBudget);
-                    // 撤销历史与副本一起恢复；文件缺失或与文档对不上时静默跳过，不影响作品本身。
-                    UndoJournal.TryLoad(Path.ChangeExtension(candidate, ".undo"), _frames, out _);
-                    _structureUndo.Clear();
-                    _activeLayer = result.ActiveLayer;
-                    _grid = result.Grid;
-                    _palette = result.Palette;
-                    _projectPath = null;
-                    _projectFingerprint = null;
-                    _canvas.Layers = _layers;
-                    _canvas.Editable = _layers[_activeLayer].Visible;
-                    _canvas.SetGrid(_grid);
-                    _manualZoom = false;
-                    _canvas.UpdateZoom(CanvasAvailable());
-                    RefreshLayerList();
-                    SetCurrentColor(Argb.FromRgbHex(_palette[0]));
-                    RebuildPaletteUi(); RestoreSizeSelection(); UpdateUndoButtons(); RefreshAnimationControls();
-                    _dirty = true; UpdateTitle();
-                    try { File.Delete(candidate); } catch { }
-                    try { File.Delete(Path.ChangeExtension(candidate, ".undo")); } catch { }
-                    break;
-                }
-            }
-            _autosaveTimer.Start();
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, UiText.AutosaveInitFailed(ex.Message), UiText.AutosaveTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    private bool SaveRecovery()
-    {
-        if (!_dirty) return true;
-        if (_canvas.InteractionInProgress || _recoveryLock is null) return false;
-        try
-        {
-            SyncCurrentFrame();
-            ProjectFile.Save(RecoveryPath, _layers, _activeLayer, _palette, frames: _frames, activeFrame: _activeFrame, framesPerSecond: _fps);
-            SaveRecoveryUndo();
-            _autosaveErrorShown = false;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            if (!_autosaveErrorShown)
-            {
-                _autosaveErrorShown = true;
-                MessageBox.Show(this, UiText.AutosaveFailed(ex.Message), UiText.AutosaveTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            return false;
-        }
-    }
-
-    /// <summary>把像素撤销栈写入副本旁；失败只影响撤销历史的可恢复性，不打断自动保存。</summary>
-    private void SaveRecoveryUndo()
-    {
-        try { UndoJournal.Save(RecoveryUndoPath, _frames); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
-    }
-
-    private void DeleteOwnRecovery()
-    {
-        try { if (File.Exists(RecoveryPath)) File.Delete(RecoveryPath); } catch { }
-        try { if (File.Exists(RecoveryUndoPath)) File.Delete(RecoveryUndoPath); } catch { }
-    }
-
-    private void CloseRecovery()
-    {
-        _autosaveTimer.Stop();
-        _animationTimer.Stop();
-        DeleteOwnRecovery();
-        _recoveryLock?.Dispose();
-        _recoveryLock = null;
-        try { File.Delete(Path.ChangeExtension(RecoveryPath, ".lock")); } catch { }
-    }
 }

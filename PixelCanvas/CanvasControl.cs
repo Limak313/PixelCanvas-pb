@@ -113,6 +113,8 @@ public sealed class CanvasControl : Control
     public bool MirrorV { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool ShowGrid { get; set; } = true;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool ShapeFilled { get; set; }
 
     /// <summary>取色器取到颜色（左键或右键）。</summary>
     public event Action<int>? ColorPicked;
@@ -120,6 +122,11 @@ public sealed class CanvasControl : Control
     public event Action? PixelsChanged;
     /// <summary>一笔结束；参数为这一笔之前的画布快照（供撤销历史）。</summary>
     public event Action<int[]>? StrokeCommitted;
+    /// <summary>选区范围发生变化（创建、移动、清除或变换）。</summary>
+    public event Action? SelectionChanged;
+    /// <summary>画布合成位图已刷新（供 1:1 实时预览同步）。</summary>
+    public event Action? CompositeUpdated;
+    internal event Action? ImageAlphaQuantized;
 
     /// <summary>最近一笔是否实际改变了像素（MainForm 据此决定是否入历史）。</summary>
     public bool LastStrokeChanged { get; private set; }
@@ -131,7 +138,10 @@ public sealed class CanvasControl : Control
     private (int X, int Y)? _hover;
     private (int X, int Y) _shapeStart;
     private (int X, int Y)? _lastPreviewCell;
+    private (int X, int Y)? _lastRawPreviewCell;
     private (int X, int Y)? _pendingPreviewCell;
+    private bool _shapeConstrainModifier;
+    private bool _lastPreviewConstrained;
     private long _lastGradientPreviewAt;
     private bool _strokeUsesPreview;
     private ToolKind _strokeTool;
@@ -141,6 +151,9 @@ public sealed class CanvasControl : Control
     private bool _selecting, _movingSelection;
     private int[]? _copiedPixels;
     private Size _copiedSize;
+    private uint _clipboardSequence;
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
     private bool IsShape => Tool is ToolKind.Line or ToolKind.Rectangle or ToolKind.Ellipse or ToolKind.Gradient;
     private bool _panModifier;
     private bool _panning;
@@ -154,6 +167,14 @@ public sealed class CanvasControl : Control
         _panModifier = active;
         if (!active && _panButton == MouseButtons.Left) _panning = false;
         Cursor = active || _panning ? Cursors.Hand : Cursors.Cross;
+    }
+
+    public void SetShapeConstrain(bool active)
+    {
+        if (_shapeConstrainModifier == active) return;
+        _shapeConstrainModifier = active;
+        if (_drawing && _strokeUsesPreview && _lastRawPreviewCell is { } raw)
+            PreviewShape(raw);
     }
 
     public CanvasControl(PixelGrid grid)
@@ -174,9 +195,10 @@ public sealed class CanvasControl : Control
         _strokeBefore = null;
         _lastPaintCell = null;
         _hover = null;
-        _selection = null;
+        UpdateSelection(null);
         _selecting = _movingSelection = false;
-        _lastPreviewCell = _pendingPreviewCell = null;
+        _lastPreviewCell = _lastRawPreviewCell = _pendingPreviewCell = null;
+        _lastPreviewConstrained = false;
         RecreateBitmap();
         Invalidate();
     }
@@ -184,7 +206,7 @@ public sealed class CanvasControl : Control
     /// <summary>整体刷新显示（撤销 / 重做 / 清空等数据整体变化后调用）。</summary>
     public void RefreshFromData()
     {
-        _selection = null;
+        UpdateSelection(null);
         RefreshBitmapFull();
         Invalidate();
     }
@@ -255,6 +277,7 @@ public sealed class CanvasControl : Control
         {
             _bitmap.UnlockBits(data);
         }
+        CompositeUpdated?.Invoke();
     }
 
     private void RefreshBitmapRegion(Rectangle region)
@@ -283,6 +306,7 @@ public sealed class CanvasControl : Control
             }
         }
         finally { _bitmap.UnlockBits(data); }
+        CompositeUpdated?.Invoke();
     }
 
     /// <summary>棋盘格纹理画刷（透明格指示，浅灰/白相间；按格子显示尺寸缓存）。</summary>
@@ -412,7 +436,7 @@ public sealed class CanvasControl : Control
             else
             {
                 _selecting = true;
-                _selection = new Rectangle(cell.X, cell.Y, 1, 1);
+                UpdateSelection(new Rectangle(cell.X, cell.Y, 1, 1));
                 Invalidate();
             }
             return;
@@ -450,8 +474,8 @@ public sealed class CanvasControl : Control
         SetHover(cell);
         if (_selecting && e.Button == MouseButtons.Left)
         {
-            _selection = Rectangle.FromLTRB(Math.Min(_shapeStart.X, cell.X), Math.Min(_shapeStart.Y, cell.Y),
-                Math.Max(_shapeStart.X, cell.X) + 1, Math.Max(_shapeStart.Y, cell.Y) + 1);
+            UpdateSelection(Rectangle.FromLTRB(Math.Min(_shapeStart.X, cell.X), Math.Min(_shapeStart.Y, cell.Y),
+                Math.Max(_shapeStart.X, cell.X) + 1, Math.Max(_shapeStart.Y, cell.Y) + 1));
             Invalidate();
             return;
         }
@@ -525,45 +549,35 @@ public sealed class CanvasControl : Control
                     if (color != Argb.Transparent) _grid.Set(left + x, top + y, color);
                 }
         }
-        _selection = new Rectangle(left, top, source.Width, source.Height);
+        UpdateSelection(new Rectangle(left, top, source.Width, source.Height));
         _strokeChanged = !_grid.RawPixels.AsSpan().SequenceEqual(_strokeBefore);
         RefreshBitmapFull();
         Invalidate();
     }
 
-    public void CopySelection()
+    public void SelectAll()
     {
-        if (_selection is not { } selection) return;
-        _copiedSize = selection.Size;
-        _copiedPixels = new int[selection.Width * selection.Height];
+        UpdateSelection(new Rectangle(0, 0, _grid.Width, _grid.Height));
+        Invalidate();
+    }
+
+    public void ClearSelection()
+    {
+        UpdateSelection(null);
+        Invalidate();
+    }
+
+    public bool DeleteSelection()
+    {
+        if (!Editable || InteractionInProgress || _selection is not { } selection)
+        {
+            LastStrokeChanged = false;
+            return false;
+        }
+        int[] before = _grid.Snapshot();
         for (int y = 0; y < selection.Height; y++)
             for (int x = 0; x < selection.Width; x++)
-                _copiedPixels[y * selection.Width + x] = _grid.Get(selection.X + x, selection.Y + y);
-    }
-
-    internal Rectangle? SelectionBounds => _selection;
-    internal bool HasCopiedSelection => _copiedPixels is not null;
-    internal void SetSelection(Rectangle? selection)
-    {
-        if (selection is { } r && (r.X < 0 || r.Y < 0 || r.Width < 1 || r.Height < 1 || r.Width > _grid.Width || r.Height > _grid.Height || r.X > _grid.Width - r.Width || r.Y > _grid.Height - r.Height))
-            throw new ArgumentException("选区必须完整位于画布内。");
-        _selection = selection; Invalidate();
-    }
-
-    public void PasteSelection()
-    {
-        if (!Editable || _copiedPixels is null) return;
-        int width = Math.Min(_copiedSize.Width, _grid.Width), height = Math.Min(_copiedSize.Height, _grid.Height);
-        int left = Math.Clamp((_selection?.X ?? -1) + 1, 0, _grid.Width - width);
-        int top = Math.Clamp((_selection?.Y ?? -1) + 1, 0, _grid.Height - height);
-        int[] before = _grid.Snapshot();
-        for (int y = 0; y < height; y++)
-            for (int x = 0; x < width; x++)
-            {
-                int color = _copiedPixels[y * _copiedSize.Width + x];
-                if (color != Argb.Transparent) _grid.Set(left + x, top + y, color);
-            }
-        _selection = new Rectangle(left, top, width, height);
+                _grid.Set(selection.X + x, selection.Y + y, Argb.Transparent);
         LastStrokeChanged = !_grid.RawPixels.AsSpan().SequenceEqual(before);
         if (LastStrokeChanged)
         {
@@ -572,19 +586,195 @@ public sealed class CanvasControl : Control
             StrokeCommitted?.Invoke(before);
         }
         Invalidate();
+        return LastStrokeChanged;
+    }
+
+    public void CopySelection(bool syncSystemClipboard = false)
+    {
+        if (InteractionInProgress || _selection is not { } selection) return;
+        _copiedSize = selection.Size;
+        _copiedPixels = new int[selection.Width * selection.Height];
+        for (int y = 0; y < selection.Height; y++)
+            for (int x = 0; x < selection.Width; x++)
+                _copiedPixels[y * selection.Width + x] = _grid.Get(selection.X + x, selection.Y + y);
+        if (syncSystemClipboard)
+            TryWriteSystemClipboard(_copiedPixels, _copiedSize);
+    }
+
+    public bool CutSelection(bool syncSystemClipboard = false)
+    {
+        if (!Editable || InteractionInProgress || _selection is null)
+        {
+            LastStrokeChanged = false;
+            return false;
+        }
+        CopySelection(syncSystemClipboard);
+        return DeleteSelection();
+    }
+
+    internal Rectangle? SelectionBounds => _selection;
+    internal bool HasCopiedSelection => _copiedPixels is not null;
+    internal void SetSelection(Rectangle? selection)
+    {
+        if (selection is { } r && (r.X < 0 || r.Y < 0 || r.Width < 1 || r.Height < 1 || r.Width > _grid.Width || r.Height > _grid.Height || r.X > _grid.Width - r.Width || r.Y > _grid.Height - r.Height))
+            throw new ArgumentException("选区必须完整位于画布内。");
+        UpdateSelection(selection);
+        Invalidate();
+    }
+
+    public bool PasteSelection(bool allowSystemClipboard = false)
+    {
+        if (!Editable || InteractionInProgress)
+        {
+            LastStrokeChanged = false;
+            return false;
+        }
+
+        int[]? sourcePixels = _copiedPixels;
+        Size sourceSize = _copiedSize;
+        bool alphaQuantized = false;
+        if (allowSystemClipboard)
+        {
+            bool internalCurrent = sourcePixels is not null && _clipboardSequence != 0 && GetClipboardSequenceNumber() == _clipboardSequence;
+            if (!internalCurrent && TryReadSystemClipboard(CanvasResize.MaxSize, CanvasResize.MaxSize,
+                out int[] externalPixels, out Size externalSize, out alphaQuantized))
+            {
+                _copiedPixels = sourcePixels = externalPixels;
+                _copiedSize = sourceSize = externalSize;
+                _clipboardSequence = GetClipboardSequenceNumber();
+            }
+        }
+
+        if (sourcePixels is null)
+        {
+            LastStrokeChanged = false;
+            return false;
+        }
+
+        int width = Math.Min(sourceSize.Width, _grid.Width), height = Math.Min(sourceSize.Height, _grid.Height);
+        int left = Math.Clamp((_selection?.X ?? -1) + 1, 0, _grid.Width - width);
+        int top = Math.Clamp((_selection?.Y ?? -1) + 1, 0, _grid.Height - height);
+        int[] before = _grid.Snapshot();
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                int color = sourcePixels[y * sourceSize.Width + x];
+                if (color != Argb.Transparent) _grid.Set(left + x, top + y, color);
+            }
+        UpdateSelection(new Rectangle(left, top, width, height));
+        LastStrokeChanged = !_grid.RawPixels.AsSpan().SequenceEqual(before);
+        if (LastStrokeChanged)
+        {
+            RefreshBitmapFull();
+            PixelsChanged?.Invoke();
+            StrokeCommitted?.Invoke(before);
+        }
+        Invalidate();
+        if (alphaQuantized) ImageAlphaQuantized?.Invoke();
+        return true;
+    }
+
+    private void TryWriteSystemClipboard(int[] pixels, Size size)
+    {
+        try
+        {
+            using var payload = ClipboardImageCodec.CreatePayload(pixels, size);
+            Clipboard.SetDataObject(payload.DataObject, copy: true);
+            _clipboardSequence = GetClipboardSequenceNumber();
+        }
+        catch (Exception ex) when (ex is ExternalException or ThreadStateException or InvalidOperationException) { }
+    }
+
+    private static bool TryReadSystemClipboard(int maxWidth, int maxHeight, out int[] pixels, out Size size, out bool alphaQuantized)
+    {
+        pixels = Array.Empty<int>();
+        size = Size.Empty;
+        alphaQuantized = false;
+        try
+        {
+            if (ClipboardImageCodec.TryReadDataObject(Clipboard.GetDataObject(), maxWidth, maxHeight, out pixels, out size, out alphaQuantized, disposeRetrievedImages: true))
+                return true;
+            if (Clipboard.ContainsImage())
+            {
+                using var image = Clipboard.GetImage();
+                if (image is not null)
+                {
+                    (pixels, size) = ImageImport.PixelsFromImage(image, maxWidth, maxHeight, out alphaQuantized);
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is ExternalException or ThreadStateException or InvalidOperationException or ArgumentException or OutOfMemoryException) { }
+        return false;
+    }
+
+    /// <summary>对当前选区执行翻转或 90°/180° 旋转，返回是否改变了像素。</summary>
+    public bool TransformSelection(SelectionTransformKind kind)
+    {
+        if (!Editable || InteractionInProgress || _selection is not { } selection)
+        {
+            LastStrokeChanged = false;
+            return false;
+        }
+        int[] before = _grid.Snapshot();
+        var rect = new PixelRect(selection.X, selection.Y, selection.Width, selection.Height);
+        var result = SelectionTransform.Apply(_grid, rect, kind);
+        return CommitSelectionTransform(before, result);
+    }
+
+    /// <summary>按最近邻将当前选区缩放到目标尺寸，返回是否改变了像素。</summary>
+    public bool ScaleSelection(int targetWidth, int targetHeight)
+    {
+        if (!Editable || InteractionInProgress || _selection is not { } selection)
+        {
+            LastStrokeChanged = false;
+            return false;
+        }
+        int[] before = _grid.Snapshot();
+        var rect = new PixelRect(selection.X, selection.Y, selection.Width, selection.Height);
+        var result = SelectionTransform.Scale(_grid, rect, targetWidth, targetHeight);
+        return CommitSelectionTransform(before, result);
+    }
+
+    private bool CommitSelectionTransform(int[] before, SelectionTransformResult result)
+    {
+        var nextBounds = new Rectangle(result.Bounds.X, result.Bounds.Y, result.Bounds.Width, result.Bounds.Height);
+        UpdateSelection(nextBounds);
+        LastStrokeChanged = result.PixelsChanged;
+        if (LastStrokeChanged)
+        {
+            RefreshBitmapFull();
+            PixelsChanged?.Invoke();
+            StrokeCommitted?.Invoke(before);
+        }
+        Invalidate();
+        return LastStrokeChanged;
+    }
+
+    private bool UpdateSelection(Rectangle? next)
+    {
+        if (_selection == next) return false;
+        _selection = next;
+        SelectionChanged?.Invoke();
+        return true;
     }
 
     private void PreviewShape((int X, int Y) end)
     {
         if (_strokeBefore is null) return;
         _pendingPreviewCell = null;
-        if (_lastPreviewCell == end) return;
+        _lastRawPreviewCell = end;
+        bool constrained = _shapeConstrainModifier || (Control.ModifierKeys & Keys.Shift) != 0;
+        if (constrained && _strokeTool is ToolKind.Line or ToolKind.Rectangle or ToolKind.Ellipse)
+            end = PaintOps.ConstrainShapeEnd(_strokeTool, _shapeStart.X, _shapeStart.Y, end.X, end.Y, _grid.Width, _grid.Height);
+        if (_lastPreviewCell == end && _lastPreviewConstrained == constrained) return;
         _lastPreviewCell = end;
+        _lastPreviewConstrained = constrained;
         if (_strokeTool == ToolKind.Gradient) _lastGradientPreviewAt = Environment.TickCount64;
         _grid.Restore(_strokeBefore);
         _strokeChanged = _strokeTool == ToolKind.Gradient
             ? PaintOps.GradientFill(_grid, _shapeStart.X, _shapeStart.Y, end.X, end.Y, CurrentColor, GradientEndColor, MirrorH, MirrorV)
-            : PaintOps.DrawShape(_grid, _strokeTool, _shapeStart.X, _shapeStart.Y, end.X, end.Y, BrushSize, CurrentColor, MirrorH, MirrorV);
+            : PaintOps.DrawShape(_grid, _strokeTool, _shapeStart.X, _shapeStart.Y, end.X, end.Y, BrushSize, CurrentColor, MirrorH, MirrorV, ShapeFilled);
         RefreshBitmapFull();
         Invalidate();
     }
@@ -642,7 +832,8 @@ public sealed class CanvasControl : Control
         _drawing = false;
         _strokeUsesPreview = false;
         _lastPaintCell = null;
-        _lastPreviewCell = _pendingPreviewCell = null;
+        _lastPreviewCell = _lastRawPreviewCell = _pendingPreviewCell = null;
+        _lastPreviewConstrained = false;
         int[]? before = _strokeBefore;
         _strokeBefore = null;
         LastStrokeChanged = _strokeChanged;

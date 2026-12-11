@@ -56,16 +56,16 @@ public class UiSmokeTests
 
             UiTestSupport.Invoke(form, "SwitchFrame", 0);
             // 注意：SwitchFrame 会替换 _grid 指向的 Grid 对象，断言前必须重新取字段，不能缓存跨帧引用。
-            Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.Field<PixelGrid>(form, "_grid").Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.ActiveGrid(form).Get(0, 0));
 
             // 撤销按全局动作先后：最新一笔是帧 1 上的绿笔画，因此自动切回帧 1，并恢复成复制时的红色。
             UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
             Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
-            Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.Field<PixelGrid>(form, "_grid").Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.ActiveGrid(form).Get(0, 0));
 
             // 重做该笔画，离线断言仍在帧 1 上。
             UiTestSupport.Handle(form, new { action = "redo", arguments = new { } });
-            Assert.Equal(Argb.FromRgb(0x00FF00), UiTestSupport.Field<PixelGrid>(form, "_grid").Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0x00FF00), UiTestSupport.ActiveGrid(form).Get(0, 0));
         });
     }
 
@@ -90,7 +90,7 @@ public class UiSmokeTests
             // 8 fps 下 elapsed=180ms 应前进 1 帧；直接注入耗时，不等待定时器消息。
             UiTestSupport.Invoke(form, "AdvancePlayback", 180L);
             Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
-            Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.Field<PixelGrid>(form, "_grid").Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.ActiveGrid(form).Get(0, 0));
 
             UiTestSupport.Invoke(form, "AdvancePlayback", 0L);
             Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
@@ -152,7 +152,7 @@ public class UiSmokeTests
         {
             using var form = new MainForm(4, 4);
             form.CreateControl();
-            var grid = UiTestSupport.Field<PixelGrid>(form, "_grid");
+            var grid = UiTestSupport.ActiveGrid(form);
 
             UiTestSupport.Handle(form, new
             {
@@ -200,6 +200,41 @@ public class UiSmokeTests
             var partial = J(UiTestSupport.Handle(form, new { action = "save_export", arguments = new { png_path = badPng } }));
             Assert.True(Data(partial)["projectSaved"]!.GetValue<bool>());
             Assert.False(Data(partial)["pngExported"]!.GetValue<bool>());
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void SaveCopyAndConflictingWrite_KeepTheCurrentProjectBoundAndDirty()
+    {
+        using var dir = new TempDir();
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(4, 4);
+            string original = dir.File("original.pxproj");
+            UiTestSupport.Handle(form, new { action = "save_project", arguments = new { path = original } });
+            UiTestSupport.Handle(form, new
+            {
+                action = "paint",
+                arguments = new { pixels = new[] { new { x = 0, y = 0, color = "#FF0000" } } },
+            });
+
+            string copy = dir.File("copy.pxproj");
+            UiTestSupport.Handle(form, new { action = "save_copy", arguments = new { path = copy } });
+            Assert.Equal(original, UiTestSupport.Field<string>(form, "_projectPath"));
+            Assert.True(UiTestSupport.Field<bool>(form, "_dirty"));
+            var copied = ProjectFile.TryLoad(copy, out string error);
+            Assert.True(copied is not null, error);
+            Assert.Equal(Argb.FromRgb(0xFF0000), copied.Grid.Get(0, 0));
+
+            string externallySaved = File.ReadAllText(original) + Environment.NewLine;
+            File.WriteAllText(original, externallySaved);
+            var conflict = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "save_project", arguments = new { } }));
+            Assert.IsType<IOException>(UiTestSupport.Inner<IOException>(conflict));
+            Assert.Equal(externallySaved, File.ReadAllText(original));
+            Assert.Equal(original, UiTestSupport.Field<string>(form, "_projectPath"));
+            Assert.True(UiTestSupport.Field<bool>(form, "_dirty"));
         });
     }
 
@@ -361,7 +396,7 @@ public class UiSmokeTests
         {
             using var form = new MainForm(4, 4);
             form.CreateControl();
-            var grid = UiTestSupport.Field<PixelGrid>(form, "_grid");
+            var grid = UiTestSupport.ActiveGrid(form);
 
             UiTestSupport.Handle(form, new { action = "paint", arguments = new { pixels = new[] { new { x = 0, y = 0, color = "#FF0000" }, new { x = 1, y = 0, color = "#FF0000" } } } });
             var replaced = J(UiTestSupport.Handle(form, new { action = "replace_color", arguments = new { from_color = "#FF0000", to_color = "#00FF00" } }));
@@ -406,6 +441,12 @@ public class UiSmokeTests
                 Assert.Equal(12, exported["fps"]!.GetValue<int>());
                 Assert.Equal(8, UiTestSupport.Field<int>(form, "_fps"));
 
+                UiTestSupport.Handle(form, new { action = "presets_put", arguments = new { name = "layout", format = "sheet", metadata = true } });
+                var sheet = Data(J(UiTestSupport.Handle(form, new { action = "export_preset", arguments = new { name = "layout" } })));
+                string sidecar = sheet["metadataPath"]!.GetValue<string>();
+                Assert.Equal(sheet["path"]!.GetValue<string>() + ".json", sidecar);
+                Assert.True(File.Exists(sidecar));
+
                 Assert.Contains("test", J(UiTestSupport.Handle(form, new { action = "presets_list", arguments = new { } })).ToJsonString());
                 var deleteConfirm = Assert.Throws<TargetInvocationException>(() =>
                     UiTestSupport.Handle(form, new { action = "presets_delete", arguments = new { name = "test", confirm = false } }));
@@ -430,7 +471,7 @@ public class UiSmokeTests
         {
             using var form = new MainForm(5, 5);
             form.CreateControl();
-            var grid = UiTestSupport.Field<PixelGrid>(form, "_grid");
+            var grid = UiTestSupport.ActiveGrid(form);
 
             UiTestSupport.Handle(form, new { action = "paint", arguments = new { mirror_h = true, mirror_v = true, pixels = new[] { new { x = 0, y = 1, color = "#FF0000" } } } });
             Assert.Equal(Argb.FromRgb(0xFF0000), grid.Get(0, 1));
@@ -479,7 +520,7 @@ public class UiSmokeTests
         {
             using var form = new MainForm(5, 5);
             form.CreateControl();
-            var grid = UiTestSupport.Field<PixelGrid>(form, "_grid");
+            var grid = UiTestSupport.ActiveGrid(form);
 
             UiTestSupport.Handle(form, new { action = "shape", arguments = new { shape = "line", x1 = 2, y1 = 0, x2 = 2, y2 = 4, color = "#000000" } });
             UiTestSupport.Handle(form, new { action = "fill", arguments = new { x = 0, y = 0, color = "#FF0000", mirror_h = true } });
@@ -535,14 +576,14 @@ public class UiSmokeTests
             var pasted = Data(J(UiTestSupport.Handle(form, new { action = "selection_paste", arguments = new { } })));
             Assert.True(pasted["changed"]!.GetValue<bool>());
             // add_frame 已切换过帧，_grid 指向新帧网格；断言前重新取字段，不能缓存旧引用。
-            Assert.Equal(Argb.FromRgb(0x123456), UiTestSupport.Field<PixelGrid>(form, "_grid").Get(1, 1));
+            Assert.Equal(Argb.FromRgb(0x123456), UiTestSupport.ActiveGrid(form).Get(1, 1));
 
             var clearConfirm = Assert.Throws<TargetInvocationException>(() =>
                 UiTestSupport.Handle(form, new { action = "clear_layer", arguments = new { confirm = false } }));
             Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(clearConfirm));
             UiTestSupport.Handle(form, new { action = "clear_layer", arguments = new { confirm = true } });
             UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
-            Assert.Equal(Argb.FromRgb(0x123456), UiTestSupport.Field<PixelGrid>(form, "_grid").Get(1, 1));
+            Assert.Equal(Argb.FromRgb(0x123456), UiTestSupport.ActiveGrid(form).Get(1, 1));
 
             UiTestSupport.Handle(form, new { action = "add_layer", arguments = new { } });
             var selected = Data(J(UiTestSupport.Handle(form, new { action = "select_layer", arguments = new { layer = 0 } })));
@@ -559,11 +600,298 @@ public class UiSmokeTests
             var resizeConfirm = Assert.Throws<TargetInvocationException>(() =>
                 UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 8, height = 8, confirm = false } }));
             Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(resizeConfirm));
-            Assert.Equal(Argb.FromRgb(0x123456), UiTestSupport.Field<PixelGrid>(form, "_grid").Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0x123456), UiTestSupport.ActiveGrid(form).Get(0, 0));
 
             var resized = Data(J(UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 8, height = 8, confirm = true } })));
             Assert.Equal(8, resized["canvas"]!["width"]!.GetValue<int>());
             Assert.Equal(1, resized["canvas"]!["frameCount"]!.GetValue<int>());
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void SelectionTransform_McpFlipsRotatesScalesAndValidates()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(8, 8);
+            form.CreateControl();
+
+            // 无选区时拒绝
+            var noSelection = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "selection_transform", arguments = new { operation = "flip_h" } }));
+            Assert.IsType<InvalidOperationException>(UiTestSupport.Inner<InvalidOperationException>(noSelection));
+
+            UiTestSupport.Handle(form, new
+            {
+                action = "paint",
+                arguments = new
+                {
+                    pixels = new[]
+                    {
+                        new { x = 2, y = 2, color = "#FF0000" },
+                        new { x = 3, y = 2, color = "#00FF00" },
+                    }
+                }
+            });
+            UiTestSupport.Handle(form, new { action = "selection_set", arguments = new { x = 2, y = 2, width = 2, height = 2 } });
+
+            var flip = Data(J(UiTestSupport.Handle(form, new { action = "selection_transform", arguments = new { operation = "flip_h" } })));
+            Assert.True(flip["changed"]!.GetValue<bool>());
+            var grid = UiTestSupport.ActiveGrid(form);
+            Assert.Equal(Argb.FromRgb(0x00FF00), grid.Get(2, 2));
+            Assert.Equal(Argb.FromRgb(0xFF0000), grid.Get(3, 2));
+
+            var rotate = Data(J(UiTestSupport.Handle(form, new { action = "selection_transform", arguments = new { operation = "rotate_cw" } })));
+            Assert.True(rotate["changed"]!.GetValue<bool>());
+            Assert.Equal(Argb.FromRgb(0xFF0000), grid.Get(3, 3));
+
+            var scaled = Data(J(UiTestSupport.Handle(form, new { action = "selection_transform", arguments = new { operation = "scale", width = 4, height = 4 } })));
+            Assert.True(scaled["changed"]!.GetValue<bool>());
+            Assert.Equal(4, scaled["selection"]!["bounds"]!["width"]!.GetValue<int>());
+            Assert.Equal(4, scaled["selection"]!["bounds"]!["height"]!.GetValue<int>());
+
+            // scale 缺宽高或超范围时报错
+            var badScale = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "selection_transform", arguments = new { operation = "scale", width = 4 } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badScale));
+
+            var outOfRange = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "selection_transform", arguments = new { operation = "scale", width = 9, height = 2 } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(outOfRange));
+
+            // 撤销回到 rotate_cw 之前 -> flip_h -> 原始状态
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            Assert.Equal(Argb.FromRgb(0xFF0000), grid.Get(2, 2));
+            Assert.Equal(Argb.FromRgb(0x00FF00), grid.Get(3, 2));
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void LayerOps_McpRenameDuplicateMergeDownAndUndo()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(6, 6);
+            form.CreateControl();
+
+            UiTestSupport.Handle(form, new { action = "paint", arguments = new { pixels = new[] { new { x = 0, y = 0, color = "#FF0000" } } } });
+
+            var renamed = Data(J(UiTestSupport.Handle(form, new { action = "rename_layer", arguments = new { name = "  背景层  " } })));
+            Assert.True(renamed["changed"]!.GetValue<bool>());
+            Assert.Equal("背景层", renamed["canvas"]!["layers"]![0]!["name"]!.GetValue<string>());
+
+            var badName = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "rename_layer", arguments = new { name = "   " } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badName));
+
+            var duplicated = Data(J(UiTestSupport.Handle(form, new { action = "duplicate_layer", arguments = new { } })));
+            Assert.True(duplicated["changed"]!.GetValue<bool>());
+            Assert.Equal(1, duplicated["layer"]!.GetValue<int>());
+            Assert.Equal(2, duplicated["canvas"]!["layers"]!.AsArray().Count);
+
+            UiTestSupport.Handle(form, new { action = "paint", arguments = new { pixels = new[] { new { x = 1, y = 1, color = "#00FF00" } } } });
+
+            // 隐藏底层时不能向下合并
+            UiTestSupport.Handle(form, new { action = "layer_visibility", arguments = new { layer = 0, visible = false } });
+            var hiddenMerge = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "merge_layer_down", arguments = new { layer = 1 } }));
+            Assert.IsType<InvalidOperationException>(UiTestSupport.Inner<InvalidOperationException>(hiddenMerge));
+            UiTestSupport.Handle(form, new { action = "layer_visibility", arguments = new { layer = 0, visible = true } });
+
+            var merged = Data(J(UiTestSupport.Handle(form, new { action = "merge_layer_down", arguments = new { layer = 1 } })));
+            Assert.True(merged["changed"]!.GetValue<bool>());
+            Assert.Equal(0, merged["layer"]!.GetValue<int>());
+            var layers = UiTestSupport.CurrentFrame(form).Layers;
+            Assert.Single(layers);
+            Assert.Equal(Argb.FromRgb(0xFF0000), layers[0].Grid.Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0x00FF00), layers[0].Grid.Get(1, 1));
+
+            // 底层不能再向下合并
+            var bottomMerge = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "merge_layer_down", arguments = new { layer = 0 } }));
+            Assert.IsType<InvalidOperationException>(UiTestSupport.Inner<InvalidOperationException>(bottomMerge));
+
+            // 撤销合并后恢复为 2 层且底层不含 (1,1) 的绿色像素
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            layers = UiTestSupport.CurrentFrame(form).Layers;
+            Assert.Equal(2, layers.Count);
+            Assert.Equal(Argb.FromRgb(0xFF0000), layers[0].Grid.Get(0, 0));
+            Assert.Equal(Argb.Transparent, layers[0].Grid.Get(1, 1));
+            Assert.Equal(Argb.FromRgb(0x00FF00), layers[1].Grid.Get(1, 1));
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void CanvasResize_PreservesContentAcrossFramesAndLayers_WithFullUndoRedo()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(4, 4);
+            form.CreateControl();
+
+            // 图层 0：绘制并重命名；图层 1：绘制并隐藏
+            UiTestSupport.Handle(form, new { action = "rename_layer", arguments = new { layer = 0, name = "底图" } });
+            UiTestSupport.Handle(form, new { action = "paint", arguments = new { layer = 0, pixels = new[] { new { x = 0, y = 0, color = "#FF0000" } } } });
+            UiTestSupport.Handle(form, new { action = "add_layer", arguments = new { } });
+            UiTestSupport.Handle(form, new { action = "rename_layer", arguments = new { layer = 1, name = "高光" } });
+            UiTestSupport.Handle(form, new { action = "paint", arguments = new { layer = 1, pixels = new[] { new { x = 3, y = 3, color = "#00FF00" } } } });
+            UiTestSupport.Handle(form, new { action = "layer_visibility", arguments = new { layer = 1, visible = false } });
+
+            // 第 2 帧：保留结构并画一个不同坐标的像素，随后切回第 0 帧
+            UiTestSupport.Handle(form, new { action = "add_frame", arguments = new { copy = false } });
+            UiTestSupport.Handle(form, new { action = "paint", arguments = new { pixels = new[] { new { x = 2, y = 1, color = "#0000FF" } } } });
+            UiTestSupport.Handle(form, new { action = "select_frame", arguments = new { frame = 0 } });
+
+            // 非法参数拒绝且不改变画布
+            var badAnchorWithoutPreserve = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 8, height = 8, anchor = "center" } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badAnchorWithoutPreserve));
+
+            var badConflict = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 8, height = 8, preserve_content = true, anchor = "center", offset_x = 1, offset_y = 1 } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badConflict));
+
+            var badHalfOffset = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 8, height = 8, preserve_content = true, offset_x = 1 } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badHalfOffset));
+
+            var badBounds = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 2, height = 8, preserve_content = true } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badBounds));
+
+            // 选定当前第 0 帧第 0 层再画一笔，用于测试 3 步 undo/redo 串联
+            UiTestSupport.Handle(form, new { action = "select_layer", arguments = new { layer = 0 } });
+            UiTestSupport.Handle(form, new { action = "paint", arguments = new { layer = 0, pixels = new[] { new { x = 1, y = 1, color = "#FFFF00" } } } });
+
+            // 无损扩边到 8x8（居中偏移 (2, 2)）
+            var expanded = Data(J(UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 8, height = 8, preserve_content = true, anchor = "center" } })));
+            Assert.True(expanded["changed"]!.GetValue<bool>());
+            Assert.True(expanded["preserved"]!.GetValue<bool>());
+            Assert.Equal(2, expanded["offsetX"]!.GetValue<int>());
+            Assert.Equal(2, expanded["offsetY"]!.GetValue<int>());
+            Assert.Equal(8, expanded["canvas"]!["width"]!.GetValue<int>());
+            Assert.Equal(8, expanded["canvas"]!["height"]!.GetValue<int>());
+            Assert.Equal(2, expanded["canvas"]!["frameCount"]!.GetValue<int>());
+
+            // 同步下拉框、标签、CanvasControl 尺寸与脏状态
+            var sizeCombo = UiTestSupport.Field<ComboBox>(form, "_sizeCombo");
+            var sizeLabel = UiTestSupport.Field<Label>(form, "_sizeLabel");
+            var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
+            Assert.Equal(0, sizeCombo.SelectedIndex); // PresetSizes[0] == 8
+            Assert.Contains("8×8", sizeLabel.Text);
+            Assert.Equal(8 * canvas.Zoom, canvas.Width);
+            Assert.True(UiTestSupport.Field<bool>(form, "_dirty"));
+
+            // 验证两帧与各层保留内容及元数据
+            var frames = UiTestSupport.Field<List<AnimationFrame>>(form, "_frames");
+            Assert.Equal("底图", frames[0].Layers[0].Name);
+            Assert.Equal("高光", frames[0].Layers[1].Name);
+            Assert.False(frames[0].Layers[1].Visible);
+            Assert.Equal(Argb.FromRgb(0xFF0000), frames[0].Layers[0].Grid.Get(2, 2));
+            Assert.Equal(Argb.FromRgb(0xFFFF00), frames[0].Layers[0].Grid.Get(3, 3));
+            Assert.Equal(Argb.FromRgb(0x00FF00), frames[0].Layers[1].Grid.Get(5, 5));
+            Assert.Equal(Argb.FromRgb(0x0000FF), frames[1].Layers[0].Grid.Get(4, 3));
+
+            // 扩边后再画一笔新像素
+            UiTestSupport.Handle(form, new { action = "paint", arguments = new { layer = 0, pixels = new[] { new { x = 0, y = 0, color = "#FF00FF" } } } });
+            Assert.Equal(Argb.FromRgb(0xFF00FF), UiTestSupport.ActiveGrid(form).Get(0, 0));
+
+            // Undo 1：撤销扩边后的新笔画
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            Assert.Equal(Argb.Transparent, UiTestSupport.ActiveGrid(form).Get(0, 0));
+            Assert.Equal(8, UiTestSupport.ActiveGrid(form).Width);
+
+            // Undo 2：撤销扩边，恢复 4x4 与原坐标
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            var gridAfterUndoResize = UiTestSupport.ActiveGrid(form);
+            Assert.Equal(4, gridAfterUndoResize.Width);
+            Assert.Equal(4, gridAfterUndoResize.Height);
+            Assert.Equal(-1, sizeCombo.SelectedIndex); // 4 不在预设中
+            Assert.Contains("4×4", sizeLabel.Text);
+            Assert.Equal(4 * canvas.Zoom, canvas.Width);
+            Assert.Equal(Argb.FromRgb(0xFF0000), gridAfterUndoResize.Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0xFFFF00), gridAfterUndoResize.Get(1, 1));
+
+            // Undo 3：撤销扩边前的黄笔画
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            Assert.Equal(Argb.Transparent, UiTestSupport.ActiveGrid(form).Get(1, 1));
+            Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.ActiveGrid(form).Get(0, 0));
+
+            // 连续 3 次 Redo 完整还原
+            UiTestSupport.Handle(form, new { action = "redo", arguments = new { } });
+            Assert.Equal(Argb.FromRgb(0xFFFF00), UiTestSupport.ActiveGrid(form).Get(1, 1));
+            UiTestSupport.Handle(form, new { action = "redo", arguments = new { } });
+            Assert.Equal(8, UiTestSupport.ActiveGrid(form).Width);
+            Assert.Equal(Argb.FromRgb(0xFFFF00), UiTestSupport.ActiveGrid(form).Get(3, 3));
+            UiTestSupport.Handle(form, new { action = "redo", arguments = new { } });
+            Assert.Equal(Argb.FromRgb(0xFF00FF), UiTestSupport.ActiveGrid(form).Get(0, 0));
+
+            // 裁剪 8x8 -> 4x4（top_left 偏移 (0,0) 会裁掉 (3,3) 处黄像素），撤销后完整恢复
+            UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 4, height = 4, preserve_content = true, anchor = "bottom_right" } });
+            var croppedGrid = UiTestSupport.ActiveGrid(form);
+            Assert.Equal(4, croppedGrid.Width);
+            Assert.Equal(Argb.Transparent, croppedGrid.Get(0, 0));
+
+            UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
+            var restoredGrid = UiTestSupport.ActiveGrid(form);
+            Assert.Equal(8, restoredGrid.Width);
+            Assert.Equal(Argb.FromRgb(0xFF00FF), restoredGrid.Get(0, 0));
+            Assert.Equal(Argb.FromRgb(0xFF0000), restoredGrid.Get(2, 2));
+            Assert.Equal(Argb.FromRgb(0xFFFF00), restoredGrid.Get(3, 3));
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void Mcp_HighFrequencyDrawing_Brush32_FilledShape_AndHexGplPalettes()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var dir = new TempDir();
+            using var form = new MainForm(16, 16);
+            form.CreateControl();
+
+            // 1. draw_options_set 支持 brush_size 1..32 与 shape_filled
+            var opts = Data(J(UiTestSupport.Handle(form, new
+            {
+                action = "draw_options_set",
+                arguments = new { tool = "rectangle", brush_size = 16, shape_filled = true }
+            })));
+            Assert.Equal(16, opts["brushSize"]!.GetValue<int>());
+            Assert.True(opts["shapeFilled"]!.GetValue<bool>());
+
+            var badSize = Assert.Throws<TargetInvocationException>(() =>
+                UiTestSupport.Handle(form, new { action = "draw_options_set", arguments = new { brush_size = 33 } }));
+            Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badSize));
+
+            // 2. shape 支持 filled=true 与 size=8
+            var shaped = Data(J(UiTestSupport.Handle(form, new
+            {
+                action = "shape",
+                arguments = new { shape = "rectangle", x1 = 2, y1 = 2, x2 = 5, y2 = 5, color = "#11AA22", size = 8, filled = true }
+            })));
+            Assert.True(shaped["changed"]!.GetValue<bool>());
+            Assert.Equal(Argb.FromRgb(0x11AA22), UiTestSupport.ActiveGrid(form).Get(3, 4));
+
+            // 3. palette_save / palette_load 支持 .hex 与 .gpl
+            UiTestSupport.Handle(form, new { action = "palette_set", arguments = new { colors = new[] { "#102030", "#405060" } } });
+            string hexPath = Path.Combine(dir.Path, "export.hex");
+            string gplPath = Path.Combine(dir.Path, "export.gpl");
+            UiTestSupport.Handle(form, new { action = "palette_save", arguments = new { path = hexPath } });
+            UiTestSupport.Handle(form, new { action = "palette_save", arguments = new { path = gplPath } });
+
+            UiTestSupport.Handle(form, new { action = "palette_set", arguments = new { colors = new[] { "#FFFFFF" } } });
+            var loadedHex = Data(J(UiTestSupport.Handle(form, new { action = "palette_load", arguments = new { path = hexPath } })));
+            Assert.Equal(new[] { "#102030", "#405060" }, loadedHex["colors"]!.AsArray().Select(n => n!.GetValue<string>()));
+
+            UiTestSupport.Handle(form, new { action = "palette_set", arguments = new { colors = new[] { "#000000" } } });
+            var loadedGpl = Data(J(UiTestSupport.Handle(form, new { action = "palette_load", arguments = new { path = gplPath } })));
+            Assert.Equal(new[] { "#102030", "#405060" }, loadedGpl["colors"]!.AsArray().Select(n => n!.GetValue<string>()));
         });
     }
 }

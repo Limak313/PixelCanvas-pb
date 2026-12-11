@@ -7,6 +7,20 @@ namespace PixelCanvas.Tests;
 public class AnimationClockTests
 {
     [Fact]
+    public void MixedFrameDurationsWrapFromAnyStartingFrameWithoutRoundingDefaults()
+    {
+        AnimationFrame[] frames = [new([]) { DurationMs = 250 }, new([]), new([]) { DurationMs = 10 }];
+        Assert.Equal(0, AnimationClock.FrameIndex(249, 12, frames, 0));
+        Assert.Equal(1, AnimationClock.FrameIndex(250, 12, frames, 0));
+        Assert.Equal(1, AnimationClock.FrameIndex(333, 12, frames, 0));
+        Assert.Equal(2, AnimationClock.FrameIndex(334, 12, frames, 0));
+        Assert.Equal(0, AnimationClock.FrameIndex(344, 12, frames, 0));
+        Assert.Equal(1, AnimationClock.FrameIndex(83, 12, frames, 1));
+        Assert.Equal(2, AnimationClock.FrameIndex(84, 12, frames, 1));
+        Assert.Equal(0, AnimationClock.FrameIndex(10, 12, frames, 2));
+        Assert.Equal(5, AnimationClock.PollIntervalMs(12, frames));
+    }
+    [Fact]
     public void StartTime_ShowsStartFrame()
     {
         Assert.Equal(2, AnimationClock.FrameIndex(0, 8, 5, startFrame: 2));

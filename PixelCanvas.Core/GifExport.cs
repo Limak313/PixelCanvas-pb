@@ -33,7 +33,7 @@ internal static class GifExport
         {
             foreach (var frame in frames)
             {
-                foreach (int color in Composite(frame, grid.Width, grid.Height))
+                foreach (int color in FrameComposite.Flatten(frame, grid.Width, grid.Height))
                 {
                     if (color == Argb.Transparent || colors.ContainsKey(color)) continue;
                     if (colors.Count == 255) { quantize = true; break; }
@@ -94,13 +94,18 @@ internal static class GifExport
             }
 
             writer.Write(new byte[] { 0x21, 0xFF, 0x0B }); writer.Write(Encoding.ASCII.GetBytes("NETSCAPE2.0")); writer.Write(new byte[] { 3, 1, 0, 0, 0 });
+            long elapsed = 0;
+            int previousCentiseconds = 0;
             for (int frameIndex = 0; frameIndex < frames.Count; frameIndex++)
             {
-                int delay = (int)Math.Round((frameIndex + 1) * 100.0 / fps) - (int)Math.Round(frameIndex * 100.0 / fps);
+                elapsed += AnimationClock.DurationUnits(frames[frameIndex], fps);
+                int centiseconds = Math.Max(previousCentiseconds + 1, (int)Math.Round(elapsed / (10.0 * fps)));
+                int delay = centiseconds - previousCentiseconds;
+                previousCentiseconds = centiseconds;
                 writer.Write(new byte[] { 0x21, 0xF9, 4, 9 }); writer.Write((ushort)delay); writer.Write((byte)0); writer.Write((byte)0);
                 writer.Write((byte)0x2C); writer.Write((ushort)0); writer.Write((ushort)0); writer.Write((ushort)width); writer.Write((ushort)height); writer.Write((byte)0);
                 writer.Write((byte)8);
-                int[] pixels = Composite(frames[frameIndex], grid.Width, grid.Height);
+                int[] pixels = FrameComposite.Flatten(frames[frameIndex], grid.Width, grid.Height);
                 using var compressed = new MemoryStream();
                 int bitBuffer = 0, bitCount = 0, count = 0;
                 void Code(int value) { bitBuffer |= value << bitCount; bitCount += 9; while (bitCount >= 8) { compressed.WriteByte((byte)bitBuffer); bitBuffer >>= 8; bitCount -= 8; } }
@@ -136,13 +141,5 @@ internal static class GifExport
         }
         if (colors.Count == 0) throw new ArgumentException("GIF 索引色不能为空。");
         return colors.ToArray();
-    }
-
-    private static int[] Composite(AnimationFrame frame, int width, int height)
-    {
-        var pixels = new int[width * height];
-        foreach (var layer in frame.Layers) if (layer.Visible)
-            for (int i = 0; i < pixels.Length; i++) if (layer.Grid.RawPixels[i] != Argb.Transparent) pixels[i] = layer.Grid.RawPixels[i];
-        return pixels;
     }
 }

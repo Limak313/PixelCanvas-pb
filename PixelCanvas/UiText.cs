@@ -28,18 +28,18 @@ internal static class UiText
         _current = ResolveStartupLanguage(out _preference);
     }
 
-    internal static void SetPreference(UiLanguagePreference preference, bool save = true)
+    internal static void SetPreference(UiLanguagePreference preference, bool save = true, string? settingsRoot = null)
     {
         _preference = preference;
         _current = UiLanguageResolver.Resolve(preference);
         if (!save) return;
-        try { UiPreferencesFile.Save(AppPaths.LocalAppDataRoot, new UiPreferences(preference)); }
+        try { UiPreferencesFile.Update(settingsRoot ?? AppPaths.SettingsRoot, current => current with { Language = preference }); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
     }
 
     private static UiLanguage ResolveStartupLanguage(out UiLanguagePreference preference)
     {
-        preference = UiPreferencesFile.Load(AppPaths.LocalAppDataRoot).Language;
+        preference = UiPreferencesFile.Load(AppPaths.SettingsRoot).Language;
         string? env = Environment.GetEnvironmentVariable(UiLanguageResolver.LanguageEnv);
         return UiLanguageResolver.Resolve(preference, envOverride: env);
     }
@@ -47,7 +47,9 @@ internal static class UiText
     private static string T(string zh, string en) => IsEnglish ? en : zh;
 
     // ---------- 通用 / 入口 ----------
-    internal static string InvalidStartupSizeError => T("画布宽高必须是 4 至 512 之间的整数。", "Canvas width and height must be integers between 4 and 512.");
+    internal static string InvalidStartupSizeError => T(
+        "启动参数无效：可传入单个 .pxproj 工程文件路径，或 4 至 512 之间的画布宽高两个整数。",
+        "Invalid startup arguments: pass a single .pxproj project path, or two integer canvas dimensions between 4 and 512.");
     internal static string Untitled => T("未命名", "Untitled");
     internal static string DefaultProjectFileName => T("未命名.pxproj", "untitled.pxproj");
     internal static string DefaultLayerName(int number) => IsEnglish ? $"Layer {number}" : $"图层 {number}";
@@ -65,7 +67,9 @@ internal static class UiText
 
     // ---------- 状态栏 / 侧边栏手柄 ----------
     internal static string StatusHintDefault => T("滚轮缩放  /  中键平移", "Wheel Zoom  /  Middle Pan");
+    internal static string ImageAlphaNotice => T("已转换半透明像素（α < 128 透明，α ≥ 128 不透明）", "Converted partial alpha (below 128 transparent, 128+ opaque)");
     internal static string StatusCoordinates(int x, int y) => $"X {x}   Y {y}     ·     {StatusHintDefault}";
+    internal static string StatusSelection(int width, int height, int x, int y) => IsEnglish ? $"Sel {width}×{height} ({x},{y})" : $"选区 {width}×{height} ({x},{y})";
     internal static string CanvasPanelToolTip => T(
         "在画布上滚动鼠标滚轮可缩放；放大后可使用滚动条移动画布。",
         "Scroll mouse wheel over the canvas to zoom; use scrollbars or middle-drag to pan.");
@@ -83,6 +87,13 @@ internal static class UiText
     // ---------- 顶部命令栏 ----------
     internal static string CmdOpen => T("打开", "Open");
     internal static string CmdOpenTip => T("打开工程（Ctrl+O）", "Open project (Ctrl+O)");
+    internal static string CmdRecentAccessible => T("最近工程", "Recent Projects");
+    internal static string CmdRecentTip => T("打开最近工程（Ctrl+Shift+O）", "Open recent projects (Ctrl+Shift+O)");
+    internal static string RecentProjectsEmpty => T("（暂无最近工程）", "(No recent projects)");
+    internal static string RecentProjectsClear => T("清空最近工程列表", "Clear Recent Projects");
+    internal static string RecentProjectMissing(string path) => IsEnglish
+        ? $"Project file not found and was removed from the recent list:\n{path}"
+        : $"找不到工程文件，已从最近列表移除：\n{path}";
     internal static string CmdSave => T("保存", "Save");
     internal static string CmdSaveTip => T("保存工程（Ctrl+S）", "Save project (Ctrl+S)");
     internal static string CmdSaveAs => T("另存", "Save As");
@@ -107,7 +118,9 @@ internal static class UiText
     // ---------- 左侧栏：尺寸 / 工具 / 渐变 / 画笔 / 镜像 / 选区 ----------
     internal static string GroupCanvasSize => T("画布尺寸", "Canvas Size");
     internal static string SizeCustom => T("自定义…", "Custom…");
-    internal static string SizeComboTip => T("选择画布尺寸；更改尺寸会清空画布和撤销历史。", "Choose canvas size; resizing clears all frames and undo history.");
+    internal static string SizeComboTip => T("选择画布尺寸（无损扩边或裁剪，保留全部内容，可用 Ctrl+Z 撤销）。", "Choose canvas size (non-destructive expand or crop, undoable with Ctrl+Z).");
+    internal static string ResizeCanvasButton => T("扩边 / 裁剪…", "Resize / Crop…");
+    internal static string ResizeCanvasButtonTip => T("无损扩边或裁剪画布，保留所有帧与图层，可用 Ctrl+Z 撤销（Ctrl+Shift+D）。", "Expand or crop canvas without clearing frames or layers, undoable with Ctrl+Z (Ctrl+Shift+D).");
     internal static string CurrentSizeLabel(int width, int height) => IsEnglish ? $"Current: {width}×{height}" : $"当前：{width}×{height}";
 
     internal static string GroupTools => T("工具", "Tools");
@@ -143,13 +156,18 @@ internal static class UiText
         ToolKind.Eraser => T("擦除像素（E）。按住左键拖动可连续擦除。", "Erase pixels (E). Hold left mouse button and drag."),
         ToolKind.Eyedropper => T("拾取画布上的颜色（I）；也可随时右键取色。", "Pick a color from the canvas (I); right-click also picks anytime."),
         ToolKind.Fill => T("填充相连的同色区域（G）。", "Flood-fill connected pixels of the same color (G)."),
-        ToolKind.Line => T("拖动绘制直线（L）。", "Drag to draw a straight line (L)."),
-        ToolKind.Rectangle => T("拖动绘制空心矩形（R）。", "Drag to draw an outline rectangle (R)."),
-        ToolKind.Ellipse => T("拖动绘制空心椭圆（O）。", "Drag to draw an outline ellipse (O)."),
-        ToolKind.Selection => T("拖动框选区域，再拖动选区移动（M）。Ctrl+C 复制，Ctrl+V 粘贴。", "Drag to select an area, then drag to move it (M). Ctrl+C copy, Ctrl+V paste."),
+        ToolKind.Line => T("拖动绘制直线（L）；按住 Shift 锁 0°/45°/90°。", "Drag to draw a straight line (L); hold Shift for 0°/45°/90°."),
+        ToolKind.Rectangle => T("拖动绘制矩形（R）；可切换实心，按住 Shift 锁正方形。", "Drag to draw a rectangle (R); toggle filled, hold Shift for square."),
+        ToolKind.Ellipse => T("拖动绘制椭圆（O）；可切换实心，按住 Shift 锁正圆。", "Drag to draw an ellipse (O); toggle filled, hold Shift for circle."),
+        ToolKind.Selection => T("拖动框选区域，再拖动选区移动（M）。支持复制/粘贴、翻转、旋转与缩放。", "Drag to select an area, then drag to move it (M). Supports copy/paste, flip, rotate, and scale."),
         ToolKind.Gradient => T("拖动填充连续同色区域的线性渐变（D）。当前颜色为起始色。", "Drag to fill a region with a linear gradient (D). Current color is the start color."),
         _ => ToolStatusName(tool),
     };
+
+    internal static string ShapeFilled => T("实心形状", "Filled Shape");
+    internal static string ShapeFilledTip => T(
+        "绘制实心矩形或实心椭圆（U）。拖动直线/矩形/椭圆时按住 Shift 可锁角度或正方/正圆。",
+        "Draw filled rectangles or ellipses (U). Hold Shift while dragging lines/shapes to lock angle or square/circle.");
 
     internal static string GroupGradient => T("渐变颜色", "Gradient");
     internal static string GradientEndColor => T("结束色…", "End Color…");
@@ -158,8 +176,8 @@ internal static class UiText
     internal static string GradientSwapTip => T("交换渐变的起始色和结束色。", "Swap gradient start and end colors.");
 
     internal static string GroupBrushSize => T("画笔大小", "Brush Size");
-    internal static string BrushSizeTip => T("设置画笔和橡皮的大小，范围为 1–4 格。", "Set pencil and eraser size (1–4 px).");
-    internal static string BrushSizeRange => T("1–4 格", "1–4 px");
+    internal static string BrushSizeTip => T("设置画笔和橡皮的大小，范围为 1–32 格。", "Set pencil and eraser size (1–32 px).");
+    internal static string BrushSizeRange => T("1–32 格", "1–32 px");
 
     internal static string GroupMirrorDisplay => T("对称 / 显示", "Mirror / View");
     internal static string MirrorHorizontal => T("水平镜像", "Mirror H");
@@ -172,12 +190,52 @@ internal static class UiText
     internal static string GroupSelectionClear => T("选区与清空", "Selection & Clear");
     internal static string SelectionCopy => T("复制", "Copy");
     internal static string SelectionPaste => T("粘贴", "Paste");
+    internal static string SelectionCut => T("剪切", "Cut");
+    internal static string SelectionDelete => T("删选区", "Del Sel");
+    internal static string SelectionSelectAll => T("全选", "All");
+    internal static string SelectionDeselect => T("取消", "None");
+    internal static string SelectionFlipH => T("水平翻转", "Flip H");
+    internal static string SelectionFlipV => T("垂直翻转", "Flip V");
+    internal static string SelectionRotateCcw => T("左转 90°", "Rot -90°");
+    internal static string SelectionRotateCw => T("右转 90°", "Rot +90°");
+    internal static string SelectionRotate180 => T("旋转 180°", "Rot 180°");
+    internal static string SelectionScale => T("缩放…", "Scale…");
     internal static string ClearCurrentLayer => T("清空当前图层", "Clear Current Layer");
-    internal static string SelectionCopyTip => T("复制选区（Ctrl+C），使用程序内部剪贴板。", "Copy selection (Ctrl+C) to internal clipboard.");
-    internal static string SelectionPasteTip => T("粘贴选区（Ctrl+V），透明像素不会覆盖背景。", "Paste selection (Ctrl+V); transparent pixels preserve background.");
+    internal static string SelectionCopyTip => T("复制选区（Ctrl+C），同步写入系统剪贴板（PNG 透明）。", "Copy selection (Ctrl+C) and sync PNG to the Windows clipboard.");
+    internal static string SelectionPasteTip => T("粘贴选区或图片（Ctrl+V）。图片 α < 128 的像素视为透明，保留下方画面。", "Paste a selection or image (Ctrl+V). Image pixels with alpha below 128 are transparent and preserve the pixels underneath.");
+    internal static string SelectionCutTip => T("剪切选区并复制到剪贴板（Ctrl+X）。", "Cut selection to clipboard (Ctrl+X).");
+    internal static string SelectionDeleteTip => T("清除选区内的像素，可撤销（Delete / Backspace）。", "Clear pixels inside selection, undoable (Delete / Backspace).");
+    internal static string SelectionSelectAllTip => T("选中整个画布（Ctrl+A）。", "Select entire canvas (Ctrl+A).");
+    internal static string SelectionDeselectTip => T("取消当前选区（Ctrl+D / Esc）。", "Clear current selection (Ctrl+D / Esc).");
+    internal static string SelectionFlipHTip => T("将选区内容水平翻转（Ctrl+Alt+H）", "Flip selection horizontally (Ctrl+Alt+H)");
+    internal static string SelectionFlipVTip => T("将选区内容垂直翻转（Ctrl+Alt+V）", "Flip selection vertically (Ctrl+Alt+V)");
+    internal static string SelectionRotateCcwTip => T("将选区逆时针旋转 90°（Ctrl+Alt+←）", "Rotate selection 90° counter-clockwise (Ctrl+Alt+←)");
+    internal static string SelectionRotateCwTip => T("将选区顺时针旋转 90°（Ctrl+Alt+→）", "Rotate selection 90° clockwise (Ctrl+Alt+→)");
+    internal static string SelectionRotate180Tip => T("将选区旋转 180°（Ctrl+Alt+R）", "Rotate selection 180° (Ctrl+Alt+R)");
+    internal static string SelectionScaleTip => T("按最近邻缩放选区（Ctrl+Alt+S）", "Scale selection with nearest-neighbor (Ctrl+Alt+S)");
     internal static string ClearCurrentLayerTip => T("清空当前图层的像素；可通过撤销恢复。", "Clear pixels on the current layer (undoable).");
 
+    internal static string ScaleSelectionTitle => T("缩放选区", "Scale Selection");
+    internal static string ScaleSelectionCurrent(int width, int height) => IsEnglish
+        ? $"Current selection: {width}×{height}"
+        : $"当前选区：{width}×{height}";
+    internal static string ScaleSelectionWidthLabel(int max) => IsEnglish
+        ? $"Target width (1–{max}):"
+        : $"目标宽度（1–{max}）：";
+    internal static string ScaleSelectionHeightLabel(int max) => IsEnglish
+        ? $"Target height (1–{max}):"
+        : $"目标高度（1–{max}）：";
+    internal static string ScaleSelectionLockAspect => T("锁定宽高比", "Lock aspect ratio");
+    internal static string ScaleSelectionPresetsLabel => T("快捷比例：", "Quick presets:");
+
     // ---------- 右侧栏：颜色 / 图层 / 导出 / 参考图 ----------
+    internal static string GroupPreview => T("实时预览", "Live Preview");
+    internal static string PreviewModeOneToOne => "1:1";
+    internal static string PreviewModeFit => T("适应", "Fit");
+    internal static string PreviewModeTip => T("在 1:1 像素原尺寸与适应预览框之间切换。", "Toggle between 1:1 pixel scale and fit-to-box preview.");
+    internal static string PreviewPlayTip => T("在预览框中独立循环播放动画，不影响主画布编辑。", "Loop animation inside the preview box without locking the main canvas.");
+    internal static string PreviewCanvasAccessible => T("1:1 实时缩略图预览", "1:1 Live Thumbnail Preview");
+
     internal static string GroupColors => T("颜色", "Colors");
     internal static string CustomColor => T("自定义颜色…", "Custom Color…");
     internal static string CustomColorTip => T("选择颜色并添加到调色板。", "Pick a custom color and add it to the palette.");
@@ -208,6 +266,18 @@ internal static class UiText
     internal static string LayerDelete => T("删除", "Delete");
     internal static string LayerToggleVisibility => T("显隐", "Show");
     internal static string LayerToggleVisibilityTip => T("显示或隐藏当前图层。", "Show or hide the active layer.");
+    internal static string LayerRename => T("重命名", "Rename");
+    internal static string LayerRenameTip => T("重命名当前图层（Ctrl+Shift+L 或双击列表项）。", "Rename active layer (Ctrl+Shift+L or double-click).");
+    internal static string LayerDuplicate => T("复制", "Copy");
+    internal static string LayerDuplicateTip => T("复制当前图层到上方（Ctrl+Shift+J）。", "Duplicate active layer above (Ctrl+Shift+J).");
+    internal static string LayerMergeDown => T("合并", "Merge");
+    internal static string LayerMergeDownTip => T("将当前图层向下合并到下方图层，可撤销（Ctrl+Shift+E）。", "Merge active layer down into layer below, undoable (Ctrl+Shift+E).");
+    internal static string LayerCopySuffix => T(" 副本", " Copy");
+    internal static string RenameLayerTitle => T("重命名图层", "Rename Layer");
+    internal static string RenameLayerLabel => T("图层名称（1–100 字）：", "Layer name (1–100 chars):");
+    internal static string RenameLayerInvalid => T("图层名称不能为空，且不能超过 100 个字符。", "Layer name cannot be empty and must be at most 100 characters.");
+    internal static string LayerMergeBottomError => T("最底层无法向下合并。", "Cannot merge down from the bottom layer.");
+    internal static string LayerMergeHiddenError => T("向下合并要求目标图层和下方图层均处于显示状态。", "Both the target layer and the layer below must be visible to merge down.");
     internal static string LayerMoveUp => T("上移", "Move Up");
     internal static string LayerMoveDown => T("下移", "Move Down");
 
@@ -221,7 +291,13 @@ internal static class UiText
     internal static string FrameDelete => T("删除", "Delete");
     internal static string FrameDeleteTip => T("删除当前帧（至少保留一帧）", "Delete current frame (at least one frame required)");
     internal static string FrameImport => T("导入图", "Import");
-    internal static string FrameImportTip => T("将与画布同尺寸的图片导入为新帧", "Import a same-sized image as a new frame");
+    internal static string FrameImportTip => T("将同尺寸图片导入为新帧。α < 128 视为透明，其余为不透明。", "Import a same-sized image as a new frame. Alpha below 128 becomes transparent and all other pixels become opaque.");
+    internal static string FrameDetails => T("帧属性", "Frame Details");
+    internal static string FrameDetailsTip => T("编辑当前帧的标签和时长", "Edit the current frame's tag and duration");
+    internal static string FrameTag => T("帧标签", "Frame tag");
+    internal static string FrameDuration => T("时长（毫秒）", "Duration (ms)");
+    internal static string FrameUseProjectRate => T("使用工程帧率", "Use project frame rate");
+    internal static string FrameDetailsInvalid => T("标签最多 64 字且不能包含控制字符，单帧时长为 10–60000 毫秒。", "Use up to 64 characters without control characters for a tag and 10–60000 milliseconds for a frame duration.");
     internal static string FrameSpriteSheet => T("精灵表", "Sheet");
     internal static string FrameSpriteSheetTip => T("将所有帧按网格导出为 PNG", "Export all frames as a PNG sprite sheet");
     internal static string FrameSequence => T("序列帧", "Sequence");
@@ -265,20 +341,57 @@ internal static class UiText
     internal static string ReplaceColorPickSource => T("接下来选择要被替换的颜色。", "Next, choose the color to replace.");
     internal static string ReplaceColorPickTarget => T("接下来选择替换后的颜色。", "Next, choose the replacement color.");
     internal static string ReplaceColorDone(int count) => IsEnglish ? $"Replaced {count} pixel(s)." : $"已替换 {count} 个像素。";
-    internal static string PaletteFileFilter => T("PixelCanvas 调色板 (*.pxpal)|*.pxpal", "PixelCanvas Palette (*.pxpal)|*.pxpal");
+    internal static string PaletteOpenFilter => T(
+        "支持的调色板 (*.pxpal;*.hex;*.gpl)|*.pxpal;*.hex;*.gpl|PixelCanvas 调色板 (*.pxpal)|*.pxpal|Lospec HEX (*.hex)|*.hex|GIMP 调色板 (*.gpl)|*.gpl|所有文件 (*.*)|*.*",
+        "Supported Palettes (*.pxpal;*.hex;*.gpl)|*.pxpal;*.hex;*.gpl|PixelCanvas Palette (*.pxpal)|*.pxpal|Lospec HEX (*.hex)|*.hex|GIMP Palette (*.gpl)|*.gpl|All Files (*.*)|*.*");
+    internal static string PaletteSaveFilter => T(
+        "PixelCanvas 调色板 (*.pxpal)|*.pxpal|Lospec HEX (*.hex)|*.hex|GIMP 调色板 (*.gpl)|*.gpl",
+        "PixelCanvas Palette (*.pxpal)|*.pxpal|Lospec HEX (*.hex)|*.hex|GIMP Palette (*.gpl)|*.gpl");
+    internal static string PaletteFileFilter => PaletteOpenFilter;
     internal static string PaletteLoadFailed(string message) => IsEnglish ? "Could not load palette: " + message : "无法加载调色板：" + message;
     internal static string PaletteSaveFailed(string message) => IsEnglish ? "Could not save palette: " + message : "无法保存调色板：" + message;
     internal static string PaletteMaxColors(int max) => IsEnglish ? $"Palette supports up to {max} colors." : $"调色板最多支持 {max} 种颜色。";
 
-    internal static string ResizeTitle => T("切换画布尺寸", "Resize Canvas");
-    internal static string ResizeConfirm(int width, int height) => IsEnglish
-        ? $"Resizing to {width}×{height} will clear all frames and undo history. Continue?"
-        : $"切换为 {width}×{height} 将清空所有帧及撤销历史，确定继续吗？";
-    internal static string CustomSizeTitle => T("自定义画布尺寸", "Custom Canvas Size");
-    internal static string CustomSizeWidthLabel => T("宽（4–512）：", "Width (4–512):");
-    internal static string CustomSizeHeightLabel => T("高（4–512）：", "Height (4–512):");
-    internal static string CustomSizeInvalidTitle => T("输入有误", "Invalid Input");
-    internal static string CustomSizeInvalidMessage => T("宽和高必须是 4–512 之间的整数。", "Width and height must be integers between 4 and 512.");
+    internal static string ResizeCanvasTitle => T("扩边 / 裁剪画布", "Resize / Crop Canvas");
+    internal static string ResizeCanvasCurrent(int width, int height, int frameCount) => IsEnglish
+        ? $"Current canvas: {width}×{height} ({frameCount} {(frameCount == 1 ? "frame" : "frames")})"
+        : $"当前画布：{width}×{height}（{frameCount} 帧）";
+    internal static string ResizeCanvasWidthLabel => T("目标宽度（4–512）：", "Target width (4–512):");
+    internal static string ResizeCanvasHeightLabel => T("目标高度（4–512）：", "Target height (4–512):");
+    internal static string ResizeCanvasQuickExpandLabel => T("快捷扩边：", "Quick expand:");
+    internal static string ResizeCanvasResetSize => T("还原", "Reset");
+    internal static string ResizeCanvasAnchorLabel => T("内容对齐（锚点）：", "Content anchor:");
+    internal static string ResizeCanvasAnchorName(CanvasAnchor anchor) => anchor switch
+    {
+        CanvasAnchor.TopLeft => T("左上", "Top-Left"),
+        CanvasAnchor.TopCenter => T("上中", "Top-Center"),
+        CanvasAnchor.TopRight => T("右上", "Top-Right"),
+        CanvasAnchor.MiddleLeft => T("左中", "Middle-Left"),
+        CanvasAnchor.Center => T("居中", "Center"),
+        CanvasAnchor.MiddleRight => T("右中", "Middle-Right"),
+        CanvasAnchor.BottomLeft => T("左下", "Bottom-Left"),
+        CanvasAnchor.BottomCenter => T("下中", "Bottom-Center"),
+        CanvasAnchor.BottomRight => T("右下", "Bottom-Right"),
+        _ => T("居中", "Center"),
+    };
+    internal static string ResizeCanvasUnchanged => T("尺寸未变化，无需调整。", "Size unchanged.");
+    internal static string ResizeCanvasPreview(int left, int right, int top, int bottom)
+    {
+        static string Delta(int v) => v > 0 ? $"+{v}" : v.ToString();
+        bool crops = left < 0 || right < 0 || top < 0 || bottom < 0;
+        if (IsEnglish)
+        {
+            string summary = $"L {Delta(left)}  R {Delta(right)}  T {Delta(top)}  B {Delta(bottom)}";
+            return crops
+                ? $"{summary} · Crops out-of-bounds pixels (Undoable)"
+                : $"{summary} · Keeps all pixels (Undoable)";
+        }
+        string zhSummary = $"左 {Delta(left)}  右 {Delta(right)}  上 {Delta(top)}  下 {Delta(bottom)}";
+        return crops
+            ? $"{zhSummary} · 超出边界将被裁去（Ctrl+Z 可撤销）"
+            : $"{zhSummary} · 保留全部内容（Ctrl+Z 可撤销）";
+    }
+    internal static string ResizeCanvasPixelLimitError => T("调整后动画帧总像素超过上限（2200 万），无法调整。", "Resized animation exceeds the 22M total pixel limit.");
 
     internal static string ClearLayerTitle => T("清空图层", "Clear Layer");
     internal static string ClearLayerConfirm => T("确定要清空当前图层吗？（清空后可通过撤销恢复）", "Clear the current layer? (Undoable with Ctrl+Z)");
@@ -371,7 +484,7 @@ internal static class UiText
             ("Mouse Wheel", "Zoom canvas"),
             ("Middle Drag / Space + Drag", "Pan canvas"),
             ("F", "Fit to window"),
-            ("Ctrl + Shift + D", "Custom canvas size"),
+            ("Ctrl + Shift + D", "Resize / crop canvas (keep content)"),
             ("Ctrl + Shift + P", "Toggle Top-Left / Center"),
         }
         : new[]
@@ -381,7 +494,7 @@ internal static class UiText
             ("滚轮", "缩放画布"),
             ("中键拖动 / 空格 + 拖动", "平移画布"),
             ("F", "适应窗口"),
-            ("Ctrl + Shift + D", "自定义画布尺寸"),
+            ("Ctrl + Shift + D", "扩边 / 裁剪画布（不清空）"),
             ("Ctrl + Shift + P", "切换左上 / 居中"),
         };
 
@@ -391,6 +504,8 @@ internal static class UiText
             ("B / E", "Pencil / Eraser"),
             ("I / G", "Eyedropper / Flood fill"),
             ("L / R / O", "Line / Rectangle / Ellipse"),
+            ("U", "Toggle filled rectangle / ellipse"),
+            ("Shift + Drag", "Lock 45° line / square / circle"),
             ("M / D", "Selection / Gradient"),
             ("+ / -", "Adjust brush size"),
             (", / .", "Cycle palette colors"),
@@ -404,6 +519,8 @@ internal static class UiText
             ("B / E", "画笔 / 橡皮"),
             ("I / G", "取色 / 填充"),
             ("L / R / O", "直线 / 矩形 / 椭圆"),
+            ("U", "切换实心 / 空心形状"),
+            ("Shift + 拖动", "直线 45° / 正方形 / 正圆"),
             ("M / D", "选区 / 渐变"),
             ("+ / -", "调整画笔大小"),
             (", / .", "切换调色板颜色"),
@@ -418,14 +535,24 @@ internal static class UiText
         {
             ("Ctrl + Z / Y", "Undo / Redo"),
             ("Ctrl + Shift + Z", "Redo"),
-            ("Ctrl + C / V", "Copy / Paste selection"),
+            ("Ctrl + A / D", "Select all / Deselect"),
+            ("Ctrl + C / X / V", "Copy / Cut / Paste selection"),
+            ("Delete / Backspace / Esc", "Delete selection / Deselect"),
+            ("Ctrl + Alt + H / V", "Flip selection H / V"),
+            ("Ctrl + Alt + ← / →", "Rotate selection 90° CCW / CW"),
+            ("Ctrl + Alt + R / S", "Rotate 180° / Scale selection"),
             ("Ctrl + Delete", "Clear current layer"),
         }
         : new[]
         {
             ("Ctrl + Z / Y", "撤销 / 重做"),
             ("Ctrl + Shift + Z", "重做"),
-            ("Ctrl + C / V", "复制 / 粘贴选区"),
+            ("Ctrl + A / D", "全选 / 取消选区"),
+            ("Ctrl + C / X / V", "复制 / 剪切 / 粘贴选区"),
+            ("Delete / Backspace / Esc", "删除选区像素 / 取消选区"),
+            ("Ctrl + Alt + H / V", "水平 / 垂直翻转选区"),
+            ("Ctrl + Alt + ← / →", "逆时针 / 顺时针旋转 90°"),
+            ("Ctrl + Alt + R / S", "旋转 180° / 缩放选区"),
             ("Ctrl + Delete", "清空当前图层"),
         };
 
@@ -436,6 +563,9 @@ internal static class UiText
             ("Ctrl + Shift + N", "New layer"),
             ("Ctrl + Shift + Delete", "Delete layer"),
             ("Ctrl + Shift + H", "Show / Hide layer"),
+            ("Ctrl + Shift + L", "Rename layer"),
+            ("Ctrl + Shift + J", "Duplicate layer"),
+            ("Ctrl + Shift + E", "Merge layer down"),
             ("Ctrl + Alt + ↑ / ↓", "Move layer up / down"),
         }
         : new[]
@@ -444,6 +574,9 @@ internal static class UiText
             ("Ctrl + Shift + N", "新建图层"),
             ("Ctrl + Shift + Delete", "删除图层"),
             ("Ctrl + Shift + H", "显示 / 隐藏图层"),
+            ("Ctrl + Shift + L", "重命名图层"),
+            ("Ctrl + Shift + J", "复制当前图层"),
+            ("Ctrl + Shift + E", "向下合并图层"),
             ("Ctrl + Alt + ↑ / ↓", "图层上移 / 下移"),
         };
 
@@ -451,6 +584,7 @@ internal static class UiText
         ? new[]
         {
             ("Ctrl + S / O / E", "Save / Open / Export"),
+            ("Ctrl + Shift + O", "Recent projects"),
             ("Ctrl + Shift + S", "Save As"),
             ("Ctrl + Shift + X", "Cycle export scale"),
             ("Ctrl + Shift + R", "Open reference image"),
@@ -460,6 +594,7 @@ internal static class UiText
         : new[]
         {
             ("Ctrl + S / O / E", "保存 / 打开 / 导出"),
+            ("Ctrl + Shift + O", "最近工程"),
             ("Ctrl + Shift + S", "另存为"),
             ("Ctrl + Shift + X", "切换导出倍数"),
             ("Ctrl + Shift + R", "打开参考图"),
@@ -470,11 +605,11 @@ internal static class UiText
     // ---------- 关闭与自动恢复 ----------
     internal static string CloseAppTitle => T("关闭 PixelCanvas", "Close PixelCanvas");
     internal static string RecoveryPromptTitle => T("恢复未保存的作品", "Recover Unsaved Work");
-    internal static string RecoveryPromptBody(DateTime timestamp) => IsEnglish
-        ? $"Found an autosave backup from {timestamp:yyyy-MM-dd HH:mm}. Recover it?\nChoose No to keep the backup for later."
-        : $"发现 {timestamp:yyyy-MM-dd HH:mm} 的自动保存副本。是否恢复？\n选择“否”可保留副本，稍后再恢复。";
-    internal static string RecoveryFailedTitle => T("恢复作品", "Recovery");
-    internal static string RecoveryFailed(string error) => IsEnglish ? "Recovery failed (backup preserved): " + error : "恢复失败，副本已保留：" + error;
+    internal static string RecoveryChoose => T("选择要恢复的自动保存副本。", "Choose an autosave backup to recover.");
+    internal static string RecoveryOpen => T("恢复", "Recover");
+    internal static string RecoveryLater => T("稍后", "Later");
+    internal static string RecoveryUnavailable => T("副本不可用或正在被另一个窗口使用。", "The backup is unavailable or in use by another window.");
+    internal static string RecoveryFailed(string error) => T($"已跳过此副本。可选择其他副本。{error}", $"Skipped this backup. You can select another one. {error}");
     internal static string AutosaveTitle => T("自动保存", "Autosave");
     internal static string AutosaveInitFailed(string message) => IsEnglish ? "Could not enable autosave (manual save still works): " + message : "无法启用自动保存，仍可手动保存工程：" + message;
     internal static string AutosaveFailed(string message) => IsEnglish ? "Autosave failed. Please save manually: " + message : "自动保存失败，请手动保存工程：" + message;
@@ -498,6 +633,8 @@ internal static class UiText
     internal static string SpriteSheetColumnsLabel => T("每行帧数：", "Columns:");
     internal static string SpriteSheetColumnsAccessible => T("精灵表每行帧数", "Sprite Sheet Columns");
     internal static string SpriteSheetFilter => T("PNG 精灵表 (*.png)|*.png", "PNG Sprite Sheet (*.png)|*.png");
+    internal static string SpriteSheetMetadata => T("同时导出帧布局 JSON", "Also export frame layout JSON");
+    internal static string SpriteSheetMetadataOverwrite(string path) => T($"替换现有的帧布局文件？\n{path}", $"Replace the existing frame layout file?\n{path}");
     internal static string SpriteSheetExportFailed(string message) => IsEnglish ? "Sprite sheet export failed: " + message : "精灵表导出失败：" + message;
 
     internal static string ExportSequenceTitle => T("导出序列帧", "Export Frame Sequence");

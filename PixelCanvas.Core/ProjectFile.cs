@@ -28,6 +28,7 @@ public static class ProjectFile
         public List<AnimationFrame> Frames { get; init; } = new();
         public int ActiveFrame { get; init; }
         public int FramesPerSecond { get; init; } = 8;
+        internal Guid? RecoveryGeneration { get; init; }
     }
 
     private sealed class Dto
@@ -43,12 +44,15 @@ public static class ProjectFile
         [JsonPropertyName("frames"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public FrameDto[]? frames { get; set; }
         [JsonPropertyName("activeFrame"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? activeFrame { get; set; }
         [JsonPropertyName("fps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? fps { get; set; }
+        [JsonPropertyName("recoveryGeneration"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? recoveryGeneration { get; set; }
     }
 
     private sealed class FrameDto
     {
         [JsonPropertyName("layers")] public LayerDto[] layers { get; set; } = [];
         [JsonPropertyName("activeLayer")] public int activeLayer { get; set; }
+        [JsonPropertyName("tag"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? tag { get; set; }
+        [JsonPropertyName("durationMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? durationMs { get; set; }
     }
 
     private sealed class LayerDto
@@ -65,7 +69,15 @@ public static class ProjectFile
     /// 写入采用「临时文件 + 替换」方式，保证失败时原工程文件不被破坏。
     /// </summary>
     public static void Save(string path, IReadOnlyList<Layer> layers, int activeLayer, IReadOnlyList<string> palette, bool overwrite = true,
-        IReadOnlyList<AnimationFrame>? frames = null, int activeFrame = 0, int framesPerSecond = 8)
+        IReadOnlyList<AnimationFrame>? frames = null, int activeFrame = 0, int framesPerSecond = 8) =>
+        SaveCore(path, layers, activeLayer, palette, overwrite, frames, activeFrame, framesPerSecond, recoveryGeneration: null);
+
+    internal static void SaveRecovery(string path, IReadOnlyList<AnimationFrame> frames, IReadOnlyList<string> palette, int activeFrame,
+        int framesPerSecond, Guid generation) =>
+        SaveCore(path, frames[activeFrame].Layers, frames[activeFrame].ActiveLayer, palette, false, frames, activeFrame, framesPerSecond, generation);
+
+    private static void SaveCore(string path, IReadOnlyList<Layer> layers, int activeLayer, IReadOnlyList<string> palette, bool overwrite,
+        IReadOnlyList<AnimationFrame>? frames, int activeFrame, int framesPerSecond, Guid? recoveryGeneration)
     {
         if (palette.Count is < 1 or > MaxPaletteColors) throw new ArgumentException($"调色板颜色数量必须为 1–{MaxPaletteColors}。");
         var grid = layers[activeLayer].Grid;
@@ -73,7 +85,9 @@ public static class ProjectFile
             (frames.Count > 1 && frames.Sum(f => (long)f.Layers.Count * grid.Width * grid.Height) > MaxAnimationPixels) ||
             frames.Any(f => f.Layers.Count is < 1 or > 32 || f.ActiveLayer < 0 || f.ActiveLayer >= f.Layers.Count || f.Layers.Any(l => l.Grid.Width != grid.Width || l.Grid.Height != grid.Height))))
             throw new ArgumentException("动画帧、图层、尺寸或帧率超出支持范围。");
-        bool animation = frames is not null && (frames.Count > 1 || framesPerSecond != 8);
+        if (frames is not null && frames.Any(frame => !AnimationFrame.ValidDetails(frame.Tag, frame.DurationMs)))
+            throw new ArgumentException("帧标签或时长不合法。");
+        bool animation = frames is not null && (frames.Count > 1 || framesPerSecond != 8 || frames[0].Tag is not null || frames[0].DurationMs is not null);
         LayerDto[] EncodeLayers(IReadOnlyList<Layer> source) => source.Select(l => new LayerDto { name = l.Name, visible = l.Visible, pixels = EncodeRows(l.Grid) }).ToArray();
         var dto = new Dto
         {
@@ -81,9 +95,13 @@ public static class ProjectFile
             palette = palette.Select(p => p.ToUpperInvariant()).ToArray(),
             layers = animation ? null : EncodeLayers(layers),
             activeLayer = activeLayer,
-            frames = animation ? frames!.Select(f => new FrameDto { layers = EncodeLayers(f.Layers), activeLayer = f.ActiveLayer }).ToArray() : null,
+            frames = animation ? frames!.Select(f => new FrameDto
+            {
+                layers = EncodeLayers(f.Layers), activeLayer = f.ActiveLayer, tag = f.Tag, durationMs = f.DurationMs,
+            }).ToArray() : null,
             activeFrame = animation ? activeFrame : null,
             fps = animation ? framesPerSecond : null,
+            recoveryGeneration = recoveryGeneration,
         };
         string json = JsonSerializer.Serialize(dto);
         if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes) throw new IOException($"工程文件超过 {MaxFileBytes / 1024 / 1024} MiB 上限，无法保存。");
@@ -208,6 +226,8 @@ public static class ProjectFile
                     if (frame.ValueKind != JsonValueKind.Object || !frame.TryGetProperty("layers", out var entries) || entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() is < 1 or > 32 ||
                         !frame.TryGetProperty("activeLayer", out var selected) || selected.ValueKind != JsonValueKind.Number || !selected.TryGetInt32(out int frameActive) || frameActive < 0 || frameActive >= entries.GetArrayLength())
                     { error = "动画帧图层数据不合法。"; return null; }
+                    if (!TryFrameDetails(frame, out string? tag, out int? durationMs))
+                    { error = "帧标签或时长不合法。"; return null; }
                     pixelBudget += (long)entries.GetArrayLength() * width * height;
                     if (frameEntries.GetArrayLength() > 1 && pixelBudget > MaxAnimationPixels) { error = "动画帧总像素超过上限。"; return null; }
                     var frameLayers = new List<Layer>();
@@ -219,14 +239,33 @@ public static class ProjectFile
                         { error = "动画帧图层数据不合法。"; return null; }
                         frameLayers.Add(new Layer(name.GetString()!, grid!, visible.GetBoolean()));
                     }
-                    frames.Add(new AnimationFrame(frameLayers, frameActive));
+                    frames.Add(new AnimationFrame(frameLayers, frameActive) { Tag = tag, DurationMs = durationMs });
                 }
                 layers = frames[selectedFrame].Layers;
                 active = frames[selectedFrame].ActiveLayer;
             }
             if (frames.Count == 0) frames.Add(new AnimationFrame(layers, active));
-            return new LoadResult { Grid = layers[active].Grid, Palette = palette, Layers = layers, ActiveLayer = active, Frames = frames, ActiveFrame = selectedFrame, FramesPerSecond = fps };
+            Guid? recoveryGeneration = root.TryGetProperty("recoveryGeneration", out var generation) &&
+                generation.ValueKind == JsonValueKind.String && generation.TryGetGuid(out Guid id) ? id : null;
+            return new LoadResult { Grid = layers[active].Grid, Palette = palette, Layers = layers, ActiveLayer = active, Frames = frames, ActiveFrame = selectedFrame, FramesPerSecond = fps, RecoveryGeneration = recoveryGeneration };
         }
+    }
+
+    private static bool TryFrameDetails(JsonElement frame, out string? tag, out int? durationMs)
+    {
+        tag = null;
+        durationMs = null;
+        if (frame.TryGetProperty("tag", out var name))
+        {
+            if (name.ValueKind != JsonValueKind.String) return false;
+            tag = name.GetString();
+        }
+        if (frame.TryGetProperty("durationMs", out var length))
+        {
+            if (length.ValueKind != JsonValueKind.Number || !length.TryGetInt32(out int ms)) return false;
+            durationMs = ms;
+        }
+        return AnimationFrame.ValidDetails(tag, durationMs);
     }
 
     private static bool TryParseRows(JsonElement rows, int width, int height, out PixelGrid? grid)
