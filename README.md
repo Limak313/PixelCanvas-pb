@@ -19,7 +19,7 @@
   <a href="docs/examples/moon-train.pxproj?raw=true">下载可编辑工程</a> · <a href="docs/images/main-window.png">查看编辑器界面</a>
 </p>
 
-> 本页介绍 `main` 分支。已发布的 [v1.2.0](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.2.0) 早于本轮更新。要使用完整的 8 位透明度、GIF 双模式和新的工程恢复逻辑，请从源码运行。
+> **v1.3.0** 新增独立预览窗口。点击右侧「实时预览」的「独立窗口」，或双击预览图，就能一边编辑当前帧，一边循环播放动画。
 
 ## 下载与安装
 

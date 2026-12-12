@@ -19,7 +19,7 @@
   <a href="examples/moon-train.pxproj?raw=true">Download the editable PixelCanvas project</a> · <a href="images/main-window-en.png">View the editor</a>
 </p>
 
-> This guide covers `main`. The [v1.2.0 release](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.2.0) predates the latest changes. Build from source for full 8-bit alpha, both GIF transparency modes and the updated recovery workflow.
+> **New in v1.3.0** — Click **Pop out** in Live Preview or double-click the preview to loop your animation in a separate window while editing the current frame.
 
 ## Install on Windows
 
