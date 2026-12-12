@@ -7,13 +7,17 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
 
-**在 Windows 上画一张像素头像，让它眨眨眼，再把动画导出成 GIF 或游戏精灵表。**
+**在 Windows 上画出像素世界，逐帧赋予它动感，再导出 GIF 或游戏精灵表。**
 
-[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [做一段眨眼动画](#做一段眨眼动画) · [选择导出格式](#选择导出格式) · [接入 MCP](MCP.md) · [从源码运行](#从源码运行)
+[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [拆解动画](#月海列车) · [选择导出格式](#选择导出格式) · [接入 MCP](MCP.md) · [从源码运行](#从源码运行)
 
-| 从画布到时间轴 | 5 帧循环动画 |
-| :---: | :---: |
-| [![像素画布主窗口，左侧工具、中间画布、右侧图层和底部时间轴](docs/images/main-window.png)](docs/images/main-window.png) | ![五帧眨眼动画](docs/images/demo.gif) |
+<p align="center">
+  <img src="docs/images/demo.gif" width="448" alt="樱花飘过石桥，红色列车驶过月光下的海湾，暖黄车窗倒映在水里">
+  <br>
+  <strong>月海列车</strong> · 96 帧 · 7 层 · 7.68 秒循环
+  <br>
+  <a href="docs/examples/moon-train.pxproj?raw=true">下载可编辑工程</a> · <a href="docs/images/main-window.png">查看编辑器界面</a>
+</p>
 
 > 本页介绍 `main` 分支。已发布的 [v1.2.0](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.2.0) 早于本轮更新。要使用完整的 8 位透明度、GIF 双模式和新的工程恢复逻辑，请从源码运行。
 
@@ -30,13 +34,14 @@
 
 可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件路径` 与发行页的 `SHA256SUMS.txt` 核对。安装版默认位于 `%LOCALAPPDATA%\Programs\PixelCanvas`。升级前请先保存工程并关闭画布。
 
-## 做一段眨眼动画
+## 月海列车
 
-1. **画睁眼。** 在默认的 32×32 画布上按 `B` 选画笔，画出脸和眼睛。把眼睛放在独立图层，下一帧就只需改眼睛。
-2. **画半闭和闭眼。** 点底部时间轴的「复制」，把眼睛画矮一半。再复制一次，把眼睛改成一条横线。开启「洋葱皮」对齐相邻帧。
-3. **让眼睛重新睁开。** 复制半闭眼帧，拖到闭眼帧后面。循环播放时，最后一帧会回到第一帧。
-4. **调节节奏。** 在「帧属性」中关闭「使用工程帧率」，试试让睁眼帧停留 800 毫秒，另三帧各 80 毫秒。点「播放」预览，再保存为 `.pxproj`。
-5. **分享或接入游戏。** 点时间轴上的「GIF」导出动图，或点「精灵表」生成整张贴图和帧坐标。
+[下载示例工程](docs/examples/moon-train.pxproj?raw=true)，用 `main` 分支构建的 PixelCanvas 打开。点击「播放」看完整循环，再暂停，沿时间轴逐帧观察。原画为 **224 × 128 像素**，每帧 **80 毫秒**。
+
+1. **看列车怎样穿过画面。** 对比第 1 帧和第 2 帧，桥的位置没变，列车向右移动了 4 像素。再从第 96 帧切回第 1 帧，车身同样前进 4 像素。
+2. **找出水里的灯光。** 在第 1 帧隐藏 `Train`，车窗下方的暖色光带还在。它们画在 `Sea` 层，透过 `Bridge` 的桥洞显现。
+3. **拆开前景和远景。** 切到第 48 帧，列车快要驶出画面。依次隐藏 `Petals` 和 `Cherry blossoms`，看看飘落的花瓣和近处的枝头怎样衬托远方的海湾。
+4. **试着改一帧。** 先另存一份工程，选中 `Train`，给当前帧的一扇车窗换色。播放时会看到车灯闪了一下。选择 2 倍导出，可得到 448 × 256 的 GIF。
 
 <details>
 <summary>常用快捷键、绘画工具和画布规格</summary>
@@ -80,7 +85,7 @@
 
 在便携包目录运行 `.\generate-mcp-config.ps1`，将生成的 `mcp-config.json` 中的 `pixelcanvas` 配置合并到客户端。可以先试试这条指令：
 
-> 打开一个 32×32 画布，把脸和眼睛分成两层。做一段眨眼动画，再导出 GIF 和精灵表。
+> 把《月海列车》的工程副本导出成精灵表，每行放 12 帧，同时生成帧布局 JSON。
 
 Windows 上可操作实时画布，通信使用当前用户的命名管道。Linux 和 macOS 可运行核心库和文件级 MCP 工具。详见 [MCP 接入与操作参数](MCP.md)。
 

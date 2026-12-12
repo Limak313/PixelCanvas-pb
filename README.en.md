@@ -7,13 +7,17 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
 
-**Draw a pixel portrait on Windows, give it a blink, then export a looping GIF or a sprite sheet for your game.**
+**Draw pixel art, animate it frame by frame and export game-ready sprites on Windows.**
 
-[Download for Windows](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [Animate a blink](#animate-a-blink) · [Choose an export](#choose-an-export) · [MCP tools](MCP.md) · [Build from source](#build-from-source)
+[Download for Windows](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [Explore the animation](#moonlit-express) · [Choose an export](#choose-an-export) · [MCP tools](MCP.md) · [Build from source](#build-from-source)
 
-| Canvas and timeline | Five-frame loop |
-| :---: | :---: |
-| [![PixelCanvas editor with the tools, layers and timeline visible](docs/images/main-window-en.png)](docs/images/main-window-en.png) | ![Animated blink](docs/images/demo.gif) |
+<p align="center">
+  <img src="docs/images/demo.gif" width="448" alt="A red train crosses a moonlit bay as shooting stars streak past and cherry petals drift over the water">
+  <br>
+  <strong>Moonlit Express</strong> · 96 frames · 7 layers · 7.68 s
+  <br>
+  <a href="docs/examples/moon-train.pxproj?raw=true">Download the editable PixelCanvas project</a> · <a href="docs/images/main-window-en.png">View the editor</a>
+</p>
 
 > This guide covers `main`. The [v1.2.0 release](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.2.0) predates the latest changes. Build from source for full 8-bit alpha, both GIF transparency modes and the updated recovery workflow.
 
@@ -30,13 +34,14 @@ Open **Assets** on the [latest release](https://github.com/Limak313/PixelCanvas-
 
 Compare the output of `Get-FileHash -Algorithm SHA256 <path>` with `SHA256SUMS.txt` on the release page. Save your work and close the editor before upgrading.
 
-## Animate a blink
+## Moonlit Express
 
-1. **Draw open eyes.** Press `B` for the pencil and draw a face on the default 32×32 canvas. Put the eyes on a separate layer.
-2. **Close the eyes.** Click **Copy** on the timeline. Draw the eyes half as tall. Copy again and draw a horizontal line for each closed eye. Onion skinning helps keep the eyes aligned.
-3. **Reopen them.** Copy the half-closed frame and drag the copy after the closed frame. Playback loops back to the open eyes.
-4. **Set the rhythm.** In **Frame Details**, override the project frame rate. Try 800 ms for the open eyes and 80 ms for each of the other three frames. Press **Play**, then save a `.pxproj` project.
-5. **Export** a GIF to share the animation or a sprite sheet to use in a game.
+[Download the project](docs/examples/moon-train.pxproj?raw=true) and open it in a build from `main`. Press **Play**, then pause and step through the timeline. The scene is **224 × 128 pixels**. Each frame lasts **80 ms**.
+
+1. **Follow the train.** Compare frames 1 and 2. The train moves four pixels to the right while the bridge stays fixed. Compare frame 96 with frame 1 to see the same step across the loop.
+2. **Find the reflections.** On frame 1, hide `Train`. The warm streaks below the windows remain on `Sea`. Toggle the bridge to see how the arches frame the water.
+3. **Study the depth.** Jump to frame 48 for a clear view of the bay. Toggle `Petals` and `Cherry blossoms` to separate the moving petals from the branches.
+4. **Try a variation.** Save a copy, select `Train` and recolor a window on the current frame. Preview the flash and export at 2× for a 448 × 256 GIF.
 
 <details>
 <summary>Shortcuts, drawing tools and canvas limits</summary>
@@ -73,7 +78,7 @@ Modified projects are backed up every minute. After an interruption, pick a back
 
 ## Connect an MCP client
 
-Run `.\generate-mcp-config.ps1` in the portable package and merge the `pixelcanvas` entry from `mcp-config.json` into your client. Try asking it to draw a face on two layers and export a blinking animation.
+Run `.\generate-mcp-config.ps1` in the portable package and merge the `pixelcanvas` entry from `mcp-config.json` into your client. Try asking it to export frames from a copy of Moonlit Express as a sprite sheet.
 
 On Windows the local stdio server connects to live canvases through current-user named pipes. Linux and macOS support file-based project tools and exports. See the [MCP reference](MCP.md).
 
