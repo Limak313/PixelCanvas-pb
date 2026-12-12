@@ -24,13 +24,13 @@ public class PaintOpsTests
             double a = Math.Abs(x1 - x0) / 2.0 + 0.35, b = Math.Abs(y1 - y0) / 2.0 + 0.35;
             bool changed = false;
             for (int y = Math.Min(y0, y1); y <= Math.Max(y0, y1); y++)
-            for (int x = Math.Min(x0, x1); x <= Math.Max(x0, x1); x++)
-            {
-                double dx = x - cx, dy = y - cy;
-                if (tool == ToolKind.Ellipse && x0 != x1 && y0 != y1 &&
-                    dx * dx * (1 / (a * a)) + dy * dy * (1 / (b * b)) > 1) continue;
-                changed |= PaintOps.ApplyBrush(expected, x, y, 1, color, h, v);
-            }
+                for (int x = Math.Min(x0, x1); x <= Math.Max(x0, x1); x++)
+                {
+                    double dx = x - cx, dy = y - cy;
+                    if (tool == ToolKind.Ellipse && x0 != x1 && y0 != y1 &&
+                        dx * dx * (1 / (a * a)) + dy * dy * (1 / (b * b)) > 1) continue;
+                    changed |= PaintOps.ApplyBrush(expected, x, y, 1, color, h, v);
+                }
             Assert.Equal(changed, PaintOps.DrawShape(actual, tool, x0, y0, x1, y1, 32, color, h, v, true));
             Assert.Equal(expected.RawPixels, actual.RawPixels);
             Assert.False(PaintOps.DrawShape(actual, tool, x1, y1, x0, y0, 1, color, h, v, true));

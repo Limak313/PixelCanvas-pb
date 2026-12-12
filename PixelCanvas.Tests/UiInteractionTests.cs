@@ -88,8 +88,11 @@ public sealed class UiInteractionTests
             Array.Fill(layers[3].Grid.RawPixels, 0x40446688);
             grid.Set(12, 16, 0x55667788);
             var original = grid.Snapshot();
-            using var canvas = new CanvasControl(grid) { Layers = layers, Tool = tool, ShapeFilled = true,
-                MirrorH = true, MirrorV = true, CurrentColor = 0x70998877 };
+            using var canvas = new CanvasControl(grid)
+            {
+                Layers = layers, Tool = tool, ShapeFilled = true,
+                MirrorH = true, MirrorV = true, CurrentColor = 0x70998877
+            };
             canvas.RefreshFromData();
             int commits = 0;
             canvas.StrokeCommitted += before => { Assert.Equal(original, before); commits++; };
