@@ -1,0 +1,55 @@
+name: Native Windows ARM64 acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, codex/arm64-acceptance]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 35
+    env:
+      PC_ACTOR_ACCEPTANCE: Arm64
+      PIXELCANVAS_SETTINGS_DIR: ${{ github.workspace }}\output\arm-check
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Prepare verified test inputs
+        shell: pwsh
+        run: |
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') { throw 'Expected native Windows ARM64' }
+          python -m pip install Pillow numpy
+          if ($LASTEXITCODE) { throw 'Fixture dependencies unavailable' }
+          $root = $env:PIXELCANVAS_SETTINGS_DIR
+          New-Item -ItemType Directory -Force "$root/models" | Out-Null
+          Set-Location $root
+          Invoke-WebRequest https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx -OutFile models/u2netp.onnx
+          python "$env:GITHUB_WORKSPACE/build/actor-fixtures.py"
+      - name: Native ONNX, 200 masks, repeatability, project and scene export
+        run: dotnet test tests/PixelCanvas.Tests -c Release --arch arm64 --filter "FullyQualifiedName~ActorAcceptanceTests|FullyQualifiedName~ActorModelTests" --logger "console;verbosity=normal"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actor-arm64-scores
+          path: output/arm-check/scores.csv
+          if-no-files-found: error
+      - name: Verify silent install and uninstall on ARM64
+        shell: pwsh
+        run: |
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
+              !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw 'Installer compiler unavailable' }
+          }
+          ./build/installer/build-installer.ps1 -Rid win-arm64
+          ./build/installer/verify-installer.ps1 -Rid win-arm64

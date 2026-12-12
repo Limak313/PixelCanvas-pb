@@ -181,7 +181,8 @@ public class McpRoutingTests
             Assert.False(schema["additionalProperties"]!.GetValue<bool>());
         }
 
-        int expectedActionCount = OperatingSystem.IsWindows() ? 83 : 17;
+        Assert.Equal(OperatingSystem.IsWindows(), advertised.Contains("actor_batch"));
+        int expectedActionCount = OperatingSystem.IsWindows() ? 84 : 17;
         Assert.Equal(expectedActionCount, advertised.Count);
         Assert.Equal(expectedActionCount, advertised.Distinct().Count());
         var toolInfo = tools.Single(t => t["name"]!.GetValue<string>() == "pixelcanvas_tool_info");

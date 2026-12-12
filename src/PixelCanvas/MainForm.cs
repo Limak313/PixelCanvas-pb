@@ -410,6 +410,7 @@ public sealed partial class MainForm : Form
             _recentButton.AccessibleName = UiText.CmdRecentAccessible;
             _toolTip.SetToolTip(_recentButton, UiText.CmdRecentTip);
         });
+        AddCommand(() => UiText.IsEnglish ? "Actors" : "角色", () => UiText.IsEnglish ? "Actor studio" : "角色动画工作台", () => new ActorStudio().Show(this), 66);
         AddCommand(() => UiText.CmdSave, () => UiText.CmdSaveTip, SaveProject);
         AddCommand(() => UiText.CmdSaveAs, () => UiText.CmdSaveAsTip, SaveProjectAs, 84);
         _undoButton = AddCommand(() => UiText.CmdUndo, () => UiText.CmdUndoTip, DoUndo);
