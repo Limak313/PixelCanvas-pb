@@ -130,7 +130,7 @@ public sealed partial class MainForm
         return new { ok = true, data = new { changed = true, layer = index - 1, canvas = FrameStatusFromMcp() } };
     }
 
-    private object DrawOptionsInfo() => new { tool = _canvas.Tool.ToString().ToLowerInvariant(), color = _currentColor == Argb.Transparent ? "transparent" : "#" + Argb.ToRgbHex(_currentColor), gradientEnd = "#" + Argb.ToRgbHex(_canvas.GradientEndColor), brushSize = (int)_brushSize.Value, shapeFilled = _shapeFilledCheck.Checked, mirrorH = _mirrorHCheck.Checked, mirrorV = _mirrorVCheck.Checked };
+    private object DrawOptionsInfo() => new { tool = _canvas.Tool.ToString().ToLowerInvariant(), color = _currentColor == Argb.Transparent ? "transparent" : "#" + Argb.Hex(_currentColor), gradientEnd = "#" + Argb.Hex(_canvas.GradientEndColor), brushSize = (int)_brushSize.Value, shapeFilled = _shapeFilledCheck.Checked, mirrorH = _mirrorHCheck.Checked, mirrorV = _mirrorVCheck.Checked };
 
     private object DrawOptionsFromMcp(JsonObject args)
     {

@@ -1,6 +1,6 @@
 namespace PixelCanvas;
 
-/// <summary>ARGB 整数颜色工具：0 = 透明，非零 = 0xAARRGGBB（本程序只使用 FF / 00 两种 alpha）。</summary>
+/// <summary>ARGB 整数颜色工具：0 = 透明，非零 = 0xAARRGGBB。</summary>
 public static class Argb
 {
     public const int Transparent = 0;
@@ -25,4 +25,18 @@ public static class Argb
 
     /// <summary>取 alpha 分量（0–255）。</summary>
     public static int AlphaOf(int argb) => (int)(((uint)argb >> 24) & 0xFF);
+    public static string Hex(int pixel) => ToRgbHex(pixel) + (AlphaOf(pixel) == 255 ? "" : AlphaOf(pixel).ToString("X2"));
+
+    // Straight-alpha source over destination. Keep the denominator unrounded until the final division.
+    public static int Over(int source, int destination)
+    {
+        int a = AlphaOf(source);
+        if (a == 0) return destination;
+        if (a == 255 || AlphaOf(destination) == 0) return source;
+        int bottom = AlphaOf(destination) * (255 - a);
+        int sum = a * 255 + bottom;
+        int Channel(int shift) => (((source >> shift & 255) * a * 255) +
+            (destination >> shift & 255) * bottom + sum / 2) / sum;
+        return ((sum + 127) / 255 << 24) | (Channel(16) << 16) | (Channel(8) << 8) | Channel(0);
+    }
 }

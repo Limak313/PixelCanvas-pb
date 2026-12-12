@@ -60,7 +60,7 @@ public class UiSmokeTests
 
             // 撤销按全局动作先后：最新一笔是帧 1 上的绿笔画，因此自动切回帧 1，并恢复成复制时的红色。
             UiTestSupport.Handle(form, new { action = "undo", arguments = new { } });
-            Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(1, form.Session.Document.ActiveFrame);
             Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.ActiveGrid(form).Get(0, 0));
 
             // 重做该笔画，离线断言仍在帧 1 上。
@@ -83,17 +83,17 @@ public class UiSmokeTests
             UiTestSupport.Invoke(form, "SwitchFrame", 0);
             UiTestSupport.Invoke(form, "ToggleAnimation");
             Assert.True(UiTestSupport.Field<bool>(form, "_playing"));
-            Assert.Equal(2, UiTestSupport.Field<List<AnimationFrame>>(form, "_frames").Count);
-            Assert.Equal(0, UiTestSupport.Field<int>(form, "_activeFrame"));
-            Assert.Equal(8, UiTestSupport.Field<int>(form, "_fps"));
+            Assert.Equal(2, form.Session.Document.Frames.Count);
+            Assert.Equal(0, form.Session.Document.ActiveFrame);
+            Assert.Equal(8, form.Session.Document.Fps);
 
             // 8 fps 下 elapsed=180ms 应前进 1 帧；直接注入耗时，不等待定时器消息。
             UiTestSupport.Invoke(form, "AdvancePlayback", 180L);
-            Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(1, form.Session.Document.ActiveFrame);
             Assert.Equal(Argb.FromRgb(0xFF0000), UiTestSupport.ActiveGrid(form).Get(0, 0));
 
             UiTestSupport.Invoke(form, "AdvancePlayback", 0L);
-            Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(1, form.Session.Document.ActiveFrame);
 
             UiTestSupport.Invoke(form, "ToggleAnimation");
             Assert.False(UiTestSupport.Field<bool>(form, "_playing"));
@@ -117,7 +117,7 @@ public class UiSmokeTests
             UiTestSupport.Field<NumericUpDown>(form, "_fpsControl")!.Value = 1;
             UiTestSupport.Invoke(form, "ToggleAnimation");
             Assert.True(UiTestSupport.Field<bool>(form, "_playing"));
-            Assert.Equal(0, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(0, form.Session.Document.ActiveFrame);
 
             int ticks = 0;
             System.Windows.Forms.Timer timer = UiTestSupport.Field<System.Windows.Forms.Timer>(form, "_animationTimer");
@@ -126,17 +126,17 @@ public class UiSmokeTests
             // 负向对照：只 Sleep 不泵消息，WinForms 定时器不应触发，帧号也不应变化。
             Thread.Sleep(1100);
             Assert.Equal(0, ticks);
-            Assert.Equal(0, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(0, form.Session.Document.ActiveFrame);
 
             // 正向对照：DoEvents 泵消息后 Timer.Tick 必须真实触发并切到下一帧。
             var deadline = DateTime.UtcNow.AddSeconds(4);
-            while (UiTestSupport.Field<int>(form, "_activeFrame") == 0 && DateTime.UtcNow < deadline)
+            while (form.Session.Document.ActiveFrame == 0 && DateTime.UtcNow < deadline)
             {
                 Thread.Sleep(20);
                 Application.DoEvents();
             }
             Assert.True(ticks > 0, "消息泵运行后未触发 Timer.Tick。");
-            Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(1, form.Session.Document.ActiveFrame);
 
             UiTestSupport.Invoke(form, "ToggleAnimation");
             Assert.False(UiTestSupport.Field<bool>(form, "_playing"));
@@ -221,8 +221,8 @@ public class UiSmokeTests
 
             string copy = dir.File("copy.pxproj");
             UiTestSupport.Handle(form, new { action = "save_copy", arguments = new { path = copy } });
-            Assert.Equal(original, UiTestSupport.Field<string>(form, "_projectPath"));
-            Assert.True(UiTestSupport.Field<bool>(form, "_dirty"));
+            Assert.Equal(original, form.Session.Path);
+            Assert.True(form.Session.Dirty);
             var copied = ProjectFile.TryLoad(copy, out string error);
             Assert.True(copied is not null, error);
             Assert.Equal(Argb.FromRgb(0xFF0000), copied.Grid.Get(0, 0));
@@ -233,8 +233,8 @@ public class UiSmokeTests
                 UiTestSupport.Handle(form, new { action = "save_project", arguments = new { } }));
             Assert.IsType<IOException>(UiTestSupport.Inner<IOException>(conflict));
             Assert.Equal(externallySaved, File.ReadAllText(original));
-            Assert.Equal(original, UiTestSupport.Field<string>(form, "_projectPath"));
-            Assert.True(UiTestSupport.Field<bool>(form, "_dirty"));
+            Assert.Equal(original, form.Session.Path);
+            Assert.True(form.Session.Dirty);
         });
     }
 
@@ -323,7 +323,7 @@ public class UiSmokeTests
                     }
                 }
             });
-            var frames = UiTestSupport.Field<List<AnimationFrame>>(form, "_frames");
+            var frames = form.Session.Document.Frames;
             Assert.Equal(3, frames.Count);
             Assert.Equal(Argb.FromRgb(0xFF0000), frames[1].Layers[0].Grid.Get(0, 0));
             Assert.Equal(Argb.FromRgb(0x00FF00), frames[2].Layers[0].Grid.Get(1, 0));
@@ -345,7 +345,7 @@ public class UiSmokeTests
             var ex = Assert.Throws<TargetInvocationException>(() => UiTestSupport.Handle(form, badFrames));
             Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(ex));
             Assert.Equal(3, frames.Count);
-            Assert.Equal(12, UiTestSupport.Field<int>(form, "_fps"));
+            Assert.Equal(12, form.Session.Document.Fps);
 
             var onion = (CheckBox)UiTestSupport.Field<CheckBox>(form, "_onionCheck")!;
             var onionResult = Data(J(UiTestSupport.Handle(form, new { action = "onion_skin", arguments = new { enabled = true } })));
@@ -360,7 +360,7 @@ public class UiSmokeTests
             var chosenFrame = frames[2];
             UiTestSupport.Handle(form, new { action = "move_frame", arguments = new { frame = 2, target_index = 0 } });
             Assert.Same(chosenFrame, frames[0]);
-            Assert.Equal(0, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(0, form.Session.Document.ActiveFrame);
 
             string reorderedPath = dir.File("reordered.pxproj");
             UiTestSupport.Handle(form, new { action = "save_project", arguments = new { path = reorderedPath } });
@@ -439,7 +439,7 @@ public class UiSmokeTests
                 Assert.True(File.Exists(exportedPath));
                 Assert.Equal(".gif", Path.GetExtension(exportedPath));
                 Assert.Equal(12, exported["fps"]!.GetValue<int>());
-                Assert.Equal(8, UiTestSupport.Field<int>(form, "_fps"));
+                Assert.Equal(8, form.Session.Document.Fps);
 
                 UiTestSupport.Handle(form, new { action = "presets_put", arguments = new { name = "layout", format = "sheet", metadata = true } });
                 var sheet = Data(J(UiTestSupport.Handle(form, new { action = "export_preset", arguments = new { name = "layout" } })));
@@ -761,7 +761,7 @@ public class UiSmokeTests
             Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badHalfOffset));
 
             var badBounds = Assert.Throws<TargetInvocationException>(() =>
-                UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 2, height = 8, preserve_content = true } }));
+                UiTestSupport.Handle(form, new { action = "resize", arguments = new { width = 0, height = 8, preserve_content = true } }));
             Assert.IsType<ArgumentException>(UiTestSupport.Inner<ArgumentException>(badBounds));
 
             // 选定当前第 0 帧第 0 层再画一笔，用于测试 3 步 undo/redo 串联
@@ -785,10 +785,10 @@ public class UiSmokeTests
             Assert.Equal(0, sizeCombo.SelectedIndex); // PresetSizes[0] == 8
             Assert.Contains("8×8", sizeLabel.Text);
             Assert.Equal(8 * canvas.Zoom, canvas.Width);
-            Assert.True(UiTestSupport.Field<bool>(form, "_dirty"));
+            Assert.True(form.Session.Dirty);
 
             // 验证两帧与各层保留内容及元数据
-            var frames = UiTestSupport.Field<List<AnimationFrame>>(form, "_frames");
+            var frames = form.Session.Document.Frames;
             Assert.Equal("底图", frames[0].Layers[0].Name);
             Assert.Equal("高光", frames[0].Layers[1].Name);
             Assert.False(frames[0].Layers[1].Visible);

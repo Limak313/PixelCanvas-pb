@@ -9,8 +9,20 @@ public sealed partial class MainForm
     private string RecoveryPath => Path.Combine(_recoveryDirectory, _recoveryId + ".pxproj");
     private FileStream? _recoveryLock;
     private bool _autosaveRunning;
+    private bool _journalWarningShown;
+
+    private void ReportJournalStatus()
+    {
+        if (!_recoveryStore.JournalUnavailable) { _journalWarningShown = false; return; }
+        if (_journalWarningShown || IsDisposed || Disposing) return;
+        _journalWarningShown = true;
+        MessageBox.Show(this, UiText.IsEnglish
+            ? "Your backup was saved without undo history. Check disk space and folder permissions."
+            : "恢复副本已保存，但未能保存撤销历史。请检查磁盘空间和目录权限。",
+            UiText.AutosaveTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
     private bool _autosaveErrorShown;
-    private long _editRevision;
+    private long _editRevision { get => Session.Revision; set => Session.Revision = value; }
     private long _savedRecoveryRevision = -1;
 
     private void InitializeRecovery()
@@ -99,9 +111,13 @@ public sealed partial class MainForm
         try
         {
             string path = RecoveryPath;
-            var snapshot = RecoveryStore.Capture(_frames, _palette, _activeFrame, _fps);
+            var snapshot = await RecoveryStore.CaptureAsync(_frames, _palette, _activeFrame, _fps,
+                () => !IsDisposed && !Disposing && _dirty && !_canvas.InteractionInProgress &&
+                    _editRevision == revision && _recoveryStore.Epoch == epoch);
+            if (snapshot is null) return;
             if (await Task.Run(() => _recoveryStore.Write(path, snapshot, epoch)) && _recoveryStore.Epoch == epoch)
             {
+                ReportJournalStatus();
                 _savedRecoveryRevision = revision;
                 _autosaveErrorShown = false;
             }
@@ -123,6 +139,7 @@ public sealed partial class MainForm
         {
             var snapshot = RecoveryStore.Capture(_frames, _palette, _activeFrame, _fps);
             if (!_recoveryStore.Write(RecoveryPath, snapshot, _recoveryStore.Epoch)) return false;
+            ReportJournalStatus();
             _savedRecoveryRevision = _editRevision;
             _autosaveErrorShown = false;
             return true;

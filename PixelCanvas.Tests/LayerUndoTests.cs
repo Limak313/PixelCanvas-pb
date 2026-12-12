@@ -41,6 +41,43 @@ public class LayerUndoTests
     private static void Redo(MainForm form) => Call(form, "redo", new { });
 
     [Fact]
+    public void SameLayerOperationsProduceSameDocument() => UiTestSupport.RunInSta(() =>
+    {
+        using var local = new MainForm(4, 4);
+        using var live = new MainForm(4, 4);
+        UiTestSupport.Invoke(local, "InsertBlankLayer");
+        UiTestSupport.Invoke(local, "ToggleLayerVisibility");
+        UiTestSupport.Invoke(local, "MoveLayer", -1);
+        Call(live, "add_layer", new { });
+        Call(live, "layer_visibility", new { layer = 1, visible = false });
+        Call(live, "move_layer", new { layer = 1, target_index = 0 });
+        Assert.Equal(local.Session.Document.Digest(), live.Session.Document.Digest());
+        using var dir = new TempDir();
+        live.Session.Document.Write(dir.File("test.pxproj"), false);
+        var offline = CanvasDocument.FromProject(ProjectFile.TryLoad(dir.File("test.pxproj"), out _)!);
+        McpCanvas.ManageLayer(new System.Text.Json.Nodes.JsonObject { ["layer"] = 0, ["visible"] = true },
+            offline.Current.Layers, 0, "visibility");
+        UiTestSupport.Invoke(local, "ToggleLayerVisibility");
+        Assert.Equal(local.Session.Document.Digest(), offline.Digest());
+    });
+
+    [Fact]
+    public void BatchAcrossLayersIsOneAction() => UiTestSupport.RunInSta(() =>
+    {
+        using var form = new MainForm(4, 4);
+        Call(form, "add_layer", new { });
+        Call(form, "batch_paint", new
+        {
+            operations = new[] { 0, 1 }.Select(layer =>
+            new { type = "paint", layer, pixels = new[] { new { x = 0, y = 0, color = "#112233" } } })
+        });
+        Call(form, "undo", new { });
+        Assert.All(form.Session.Document.Current.Layers, layer => Assert.Equal(0, layer.Grid.Get(0, 0)));
+        Call(form, "redo", new { });
+        Assert.All(form.Session.Document.Current.Layers, layer => Assert.Equal(Argb.FromRgb(0x112233), layer.Grid.Get(0, 0)));
+    });
+
+    [Fact]
     public void DeleteLayer_UndoRestoresLayerAndPixels_RedoRemovesAgain()
     {
         UiTestSupport.RunInSta(() =>

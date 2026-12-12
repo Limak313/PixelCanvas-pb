@@ -31,7 +31,7 @@ internal static class UiTestSupport
         (T)target.GetType().GetField(name, InstanceNonPublic)!.GetValue(target)!;
 
     public static AnimationFrame CurrentFrame(MainForm form) =>
-        Field<List<AnimationFrame>>(form, "_frames")[Field<int>(form, "_activeFrame")];
+        form.Session.Document.Frames[form.Session.Document.ActiveFrame];
 
     public static PixelGrid ActiveGrid(MainForm form)
     {

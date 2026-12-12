@@ -202,7 +202,7 @@ internal static class UiText
     internal static string SelectionScale => T("缩放…", "Scale…");
     internal static string ClearCurrentLayer => T("清空当前图层", "Clear Current Layer");
     internal static string SelectionCopyTip => T("复制选区（Ctrl+C），同步写入系统剪贴板（PNG 透明）。", "Copy selection (Ctrl+C) and sync PNG to the Windows clipboard.");
-    internal static string SelectionPasteTip => T("粘贴选区或图片（Ctrl+V）。图片 α < 128 的像素视为透明，保留下方画面。", "Paste a selection or image (Ctrl+V). Image pixels with alpha below 128 are transparent and preserve the pixels underneath.");
+    internal static string SelectionPasteTip => T("粘贴选区或图片（Ctrl+V），支持半透明像素。", "Paste a selection or image (Ctrl+V) with support for partial transparency.");
     internal static string SelectionCutTip => T("剪切选区并复制到剪贴板（Ctrl+X）。", "Cut selection to clipboard (Ctrl+X).");
     internal static string SelectionDeleteTip => T("清除选区内的像素，可撤销（Delete / Backspace）。", "Clear pixels inside selection, undoable (Delete / Backspace).");
     internal static string SelectionSelectAllTip => T("选中整个画布（Ctrl+A）。", "Select entire canvas (Ctrl+A).");
@@ -291,7 +291,7 @@ internal static class UiText
     internal static string FrameDelete => T("删除", "Delete");
     internal static string FrameDeleteTip => T("删除当前帧（至少保留一帧）", "Delete current frame (at least one frame required)");
     internal static string FrameImport => T("导入图", "Import");
-    internal static string FrameImportTip => T("将同尺寸图片导入为新帧。α < 128 视为透明，其余为不透明。", "Import a same-sized image as a new frame. Alpha below 128 becomes transparent and all other pixels become opaque.");
+    internal static string FrameImportTip => T("将同尺寸图片导入为新帧，保留像素透明度。", "Import an image of the same size as a new frame, preserving pixel transparency.");
     internal static string FrameDetails => T("帧属性", "Frame Details");
     internal static string FrameDetailsTip => T("编辑当前帧的标签和时长", "Edit the current frame's tag and duration");
     internal static string FrameTag => T("帧标签", "Frame tag");
@@ -356,8 +356,8 @@ internal static class UiText
     internal static string ResizeCanvasCurrent(int width, int height, int frameCount) => IsEnglish
         ? $"Current canvas: {width}×{height} ({frameCount} {(frameCount == 1 ? "frame" : "frames")})"
         : $"当前画布：{width}×{height}（{frameCount} 帧）";
-    internal static string ResizeCanvasWidthLabel => T("目标宽度（4–512）：", "Target width (4–512):");
-    internal static string ResizeCanvasHeightLabel => T("目标高度（4–512）：", "Target height (4–512):");
+    internal static string ResizeCanvasWidthLabel => T("目标宽度（1–1024）：", "Target width (1–1024):");
+    internal static string ResizeCanvasHeightLabel => T("目标高度（1–1024）：", "Target height (1–1024):");
     internal static string ResizeCanvasQuickExpandLabel => T("快捷扩边：", "Quick expand:");
     internal static string ResizeCanvasResetSize => T("还原", "Reset");
     internal static string ResizeCanvasAnchorLabel => T("内容对齐（锚点）：", "Content anchor:");
@@ -401,6 +401,7 @@ internal static class UiText
     internal static string OpenProjectTitle => T("打开工程", "Open Project");
     internal static string CannotCheckTargetFile(string message) => IsEnglish ? "Could not inspect target file: " + message : "无法检查目标文件：" + message;
     internal static string ProjectFileTooLarge(long maxMiB) => IsEnglish ? $"Project file exceeds the {maxMiB} MiB limit." : $"工程文件超过 {maxMiB} MiB 上限。";
+    internal static string RecoveryTargetConflict => T("请将工程另存到当前恢复副本以外的位置。", "Choose a project file other than the active recovery copy.");
     internal static string ProjectChangedExternally => T("工程文件已被其他程序修改、替换或删除，请另存为新文件后再继续。", "The project file was modified, replaced, or deleted externally. Use Save As to save to a new file.");
     internal static string ProjectVerifyAfterSaveFailed => T("保存后无法确认工程文件，请检查保存位置。", "Could not verify the saved project file. Please check the destination.");
     internal static string SaveFailed(string message) => IsEnglish ? "Save failed: " + message : "保存失败：" + message;
@@ -605,7 +606,7 @@ internal static class UiText
     // ---------- 关闭与自动恢复 ----------
     internal static string CloseAppTitle => T("关闭 PixelCanvas", "Close PixelCanvas");
     internal static string RecoveryPromptTitle => T("恢复未保存的作品", "Recover Unsaved Work");
-    internal static string RecoveryChoose => T("选择要恢复的自动保存副本。", "Choose an autosave backup to recover.");
+    internal static string RecoveryChoose => T("选择恢复副本。可恢复图层像素历史，无法撤销崩溃前的增删帧、图层等结构更改。", "Choose a backup. Pixel history can be restored, but previous frame and layer structure changes cannot be undone.");
     internal static string RecoveryOpen => T("恢复", "Recover");
     internal static string RecoveryLater => T("稍后", "Later");
     internal static string RecoveryUnavailable => T("副本不可用或正在被另一个窗口使用。", "The backup is unavailable or in use by another window.");

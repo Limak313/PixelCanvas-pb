@@ -391,19 +391,19 @@ public sealed class UiInteractionTests
             canvas.ClearSelection();
             Assert.Null(canvas.SelectionBounds);
 
-            // 验证 ImageImport 的透明阈值 (<128 透明, >=128 不透明) 与尺寸裁剪
+            // 验证 ImageImport 的完整透明度 与尺寸裁剪
             using var src = new Bitmap(8, 8);
             src.SetPixel(0, 0, Color.FromArgb(127, 255, 0, 0));
             src.SetPixel(1, 0, Color.FromArgb(128, 18, 52, 86));
             var (pixels, size) = ImageImport.PixelsFromImage(src, 4, 4, out bool alphaQuantized);
-            Assert.True(alphaQuantized);
+            Assert.False(alphaQuantized);
             Assert.Equal(new Size(4, 4), size);
-            Assert.Equal(Argb.Transparent, pixels[0]);
-            Assert.Equal(Argb.FromRgb(0x123456), pixels[1]);
+            Assert.Equal(0x7FFF0000, pixels[0]);
+            Assert.Equal(unchecked((int)0x80123456), pixels[1]);
 
             using var roundTrip = ImageImport.BitmapFromPixels(pixels, size);
-            Assert.Equal(0, roundTrip.GetPixel(0, 0).A);
-            Assert.Equal(Argb.FromRgb(0x123456), roundTrip.GetPixel(1, 0).ToArgb());
+            Assert.Equal(127, roundTrip.GetPixel(0, 0).A);
+            Assert.Equal(unchecked((int)0x80123456), roundTrip.GetPixel(1, 0).ToArgb());
         });
     }
 
@@ -600,7 +600,7 @@ public sealed class UiInteractionTests
             Assert.Equal(Argb.FromRgb(0x123456), UiTestSupport.ActiveGrid(form).Get(2, 3));
 
             Assert.True(form.HandleDroppedFile(palPath, showErrors: false));
-            Assert.Equal(new[] { "112233", "445566" }, UiTestSupport.Field<List<string>>(form, "_palette"));
+            Assert.Equal(new[] { "112233", "445566" }, form.Session.Document.Palette);
 
             Assert.True(form.HandleDroppedFile(refPath, showErrors: false));
             var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
@@ -810,19 +810,19 @@ public sealed class UiInteractionTests
             Assert.True(UiTestSupport.Field<bool>(form, "_previewPlaying"));
             form.AdvancePreviewPlayback(150);
             Assert.Equal(1, UiTestSupport.Field<int>(form, "_previewFrameIndex"));
-            Assert.Equal(0, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(0, form.Session.Document.ActiveFrame);
             Assert.True(canvas.Editable);
 
             // 5. 拖放 .hex 与 .gpl 加载调色板
             string hexPath = dir.File("palette.hex");
             PaletteFile.Save(hexPath, new[] { "112233", "445566" });
             Assert.True(form.HandleDroppedFile(hexPath, showErrors: false));
-            Assert.Equal(new[] { "112233", "445566" }, UiTestSupport.Field<List<string>>(form, "_palette"));
+            Assert.Equal(new[] { "112233", "445566" }, form.Session.Document.Palette);
 
             string gplPath = dir.File("palette.gpl");
             PaletteFile.Save(gplPath, new[] { "AABBCC", "DDEEFF" });
             Assert.True(form.HandleDroppedFile(gplPath, showErrors: false));
-            Assert.Equal(new[] { "AABBCC", "DDEEFF" }, UiTestSupport.Field<List<string>>(form, "_palette"));
+            Assert.Equal(new[] { "AABBCC", "DDEEFF" }, form.Session.Document.Palette);
         });
     }
 }

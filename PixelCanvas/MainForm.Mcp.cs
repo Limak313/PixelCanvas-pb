@@ -284,7 +284,7 @@ public sealed partial class MainForm
             { throw new ArgumentException($"第 {i + 1} 帧失败：{ex.Message}", ex); }
         }
         foreach (var frame in staged) foreach (var layer in frame.Layers) layer.SetHistoryBudget(_historyBudget);
-        RecordStructure();
+        RecordStructureChange(includeFps: fps != _fps);
         int start = _frames.Count; _frames.AddRange(staged);
         SwitchFrame(_frames.Count - 1);
         if (_fps != fps) _fpsControl.Value = fps;
@@ -403,7 +403,7 @@ public sealed partial class MainForm
         if (_dirty) throw new InvalidOperationException("当前画布有未保存的修改，请先保存或另开窗口。");
         string path = ProjectPathFromMcp(McpCanvas.Text(args, "path"));
         (ProjectFile.LoadResult Project, byte[] Fingerprint) loaded;
-        try { loaded = ReadProjectChecked(path); }
+        try { loaded = Storage.ReadProjectChecked(path); }
         catch (InvalidDataException ex) { throw new ArgumentException("无法读取工程：" + ex.Message, ex); }
         ApplyLoadedProject(loaded.Project, path, loaded.Fingerprint);
         return new { ok = true, data = new { path, canvas = McpCanvas.Info(ActiveLayers, ActiveLayerIndex, _frames.Count, _activeFrame, _fps, _playing) } };
@@ -430,7 +430,7 @@ public sealed partial class MainForm
     {
         string path = McpCanvas.NewPath(args, "path", ".gif", animation: true);
         var palette = GifPaletteFromMcp(args, _palette);
-        GifExport.Save(path, _frames, _fps, McpCanvas.Number(args, "scale", 1), palette: palette);
+        GifExport.Save(path, _frames, _fps, McpCanvas.Number(args, "scale", 1), palette: palette, threshold: McpCanvas.Number(args, "alpha_threshold", 128), background: McpCanvas.GifBackground(args));
         return new { ok = true, data = new { path, frameCount = _frames.Count, fps = _fps, loop = true, palette = palette is null ? "auto" : "custom", paletteColors = palette?.Length ?? 0 } };
     }
 
@@ -498,7 +498,7 @@ public sealed partial class MainForm
 
     private object BatchPaintFromMcp(JsonObject args)
     {
-        int[] changedLayers = McpCanvas.Batch(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+        int[] changedLayers = McpCanvas.Batch(args, ActiveLayers, ActiveLayerIndex, Session.History.Transaction());
         if (changedLayers.Length > 0) RefreshAfterPixelChange();
         return new { ok = true, data = new { changed = changedLayers.Length > 0, changedLayers, operationCount = ((JsonArray)args["operations"]!).Count, undo = "每个受影响的图层各一步" } };
     }
@@ -548,7 +548,7 @@ public sealed partial class MainForm
             for (int i = 1; i < layerNames.Length; i++) { InsertBlankLayer(); ActiveLayer.Name = layerNames[i]; }
             RefreshLayerList(); SetDirty();
             stage = "layers_created";
-            int[] changed = McpCanvas.Batch(args, ActiveLayers, ActiveLayerIndex, CommitPixelChange);
+            int[] changed = McpCanvas.Batch(args, ActiveLayers, ActiveLayerIndex, Session.History.Transaction());
             if (changed.Length > 0) RefreshAfterPixelChange();
             stage = "painted";
             SaveProjectFromMcp(new JsonObject { ["path"] = McpCanvas.Text(args, "project_path") });

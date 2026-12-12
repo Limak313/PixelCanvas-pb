@@ -89,7 +89,7 @@ internal sealed class FrameTimeline : Control
                 int source = (y * grid.Height / height) * grid.Width + x * grid.Width / width;
                 int color = ((x / 5 + y / 5) % 2 == 0 ? Color.White : Color.LightGray).ToArgb();
                 foreach (var layer in visible)
-                    if (layer.Grid.RawPixels[source] != Argb.Transparent) color = layer.Grid.RawPixels[source];
+                    if (layer.Grid.RawPixels[source] != Argb.Transparent) color = Argb.Over(layer.Grid.RawPixels[source], color);
                 pixels[y * width + x] = color;
             }
         image = ImageImport.BitmapFromPixels(pixels, new Size(width, height));

@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace PixelCanvas;
 
@@ -8,7 +7,7 @@ namespace PixelCanvas;
 public static class ProjectFile
 {
     public const string FormatName = "pixel-canvas-project";
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     /// <summary>实现保护上限：载入时宽/高超过该值直接拒绝，防止异常文件耗尽内存。</summary>
     public const int MaxSide = 1024;
@@ -31,37 +30,6 @@ public static class ProjectFile
         internal Guid? RecoveryGeneration { get; init; }
     }
 
-    private sealed class Dto
-    {
-        [JsonPropertyName("format")] public string format { get; set; } = "";
-        [JsonPropertyName("version")] public int version { get; set; }
-        [JsonPropertyName("width")] public int width { get; set; }
-        [JsonPropertyName("height")] public int height { get; set; }
-        [JsonPropertyName("palette")] public string[] palette { get; set; } = [];
-        [JsonPropertyName("pixels")] public string[] pixels { get; set; } = [];
-        [JsonPropertyName("layers")] public LayerDto[]? layers { get; set; }
-        [JsonPropertyName("activeLayer")] public int activeLayer { get; set; }
-        [JsonPropertyName("frames"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public FrameDto[]? frames { get; set; }
-        [JsonPropertyName("activeFrame"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? activeFrame { get; set; }
-        [JsonPropertyName("fps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? fps { get; set; }
-        [JsonPropertyName("recoveryGeneration"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? recoveryGeneration { get; set; }
-    }
-
-    private sealed class FrameDto
-    {
-        [JsonPropertyName("layers")] public LayerDto[] layers { get; set; } = [];
-        [JsonPropertyName("activeLayer")] public int activeLayer { get; set; }
-        [JsonPropertyName("tag"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? tag { get; set; }
-        [JsonPropertyName("durationMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? durationMs { get; set; }
-    }
-
-    private sealed class LayerDto
-    {
-        [JsonPropertyName("name")] public string name { get; set; } = "";
-        [JsonPropertyName("visible")] public bool visible { get; set; }
-        [JsonPropertyName("pixels")] public string[] pixels { get; set; } = [];
-    }
-
     // ---------- 保存 ----------
 
     /// <summary>
@@ -80,64 +48,108 @@ public static class ProjectFile
         IReadOnlyList<AnimationFrame>? frames, int activeFrame, int framesPerSecond, Guid? recoveryGeneration)
     {
         if (palette.Count is < 1 or > MaxPaletteColors) throw new ArgumentException($"调色板颜色数量必须为 1–{MaxPaletteColors}。");
+        if (palette.Any(color => !IsRgbHex(color)) || layers.Count is < 1 or > 32 || (uint)activeLayer >= layers.Count)
+            throw new ArgumentException("调色板、图层数量或当前图层不合法。");
         var grid = layers[activeLayer].Grid;
+        bool InvalidLayer(Layer layer) => layer.Grid.Width != grid.Width || layer.Grid.Height != grid.Height ||
+            string.IsNullOrWhiteSpace(layer.Name) || layer.Name.Length > LayerOps.MaxLayerNameLength;
+        if (grid.Width is < 1 or > MaxSide || grid.Height is < 1 or > MaxSide || layers.Any(InvalidLayer))
+            throw new ArgumentException("图层名称或尺寸不合法。");
         if (frames is not null && (frames.Count is < 1 or > MaxFrames || activeFrame < 0 || activeFrame >= frames.Count || framesPerSecond is < 1 or > MaxFps ||
             (frames.Count > 1 && frames.Sum(f => (long)f.Layers.Count * grid.Width * grid.Height) > MaxAnimationPixels) ||
-            frames.Any(f => f.Layers.Count is < 1 or > 32 || f.ActiveLayer < 0 || f.ActiveLayer >= f.Layers.Count || f.Layers.Any(l => l.Grid.Width != grid.Width || l.Grid.Height != grid.Height))))
+            frames.Any(f => f.Layers.Count is < 1 or > 32 || f.ActiveLayer < 0 || f.ActiveLayer >= f.Layers.Count || f.Layers.Any(InvalidLayer))))
             throw new ArgumentException("动画帧、图层、尺寸或帧率超出支持范围。");
         if (frames is not null && frames.Any(frame => !AnimationFrame.ValidDetails(frame.Tag, frame.DurationMs)))
             throw new ArgumentException("帧标签或时长不合法。");
-        bool animation = frames is not null && (frames.Count > 1 || framesPerSecond != 8 || frames[0].Tag is not null || frames[0].DurationMs is not null);
-        LayerDto[] EncodeLayers(IReadOnlyList<Layer> source) => source.Select(l => new LayerDto { name = l.Name, visible = l.Visible, pixels = EncodeRows(l.Grid) }).ToArray();
-        var dto = new Dto
+        bool alpha = (frames?.SelectMany(f => f.Layers) ?? layers).Any(l =>
+            Array.Exists(l.Grid.RawPixels, p => Argb.AlphaOf(p) is > 0 and < 255));
+        if (alpha && frames is null) frames = [new AnimationFrame(layers.ToList(), activeLayer)];
+        bool animation = frames is not null && (alpha || frames.Count > 1 || framesPerSecond != 8 || frames[0].Tag is not null || frames[0].DurationMs is not null);
+        AtomicFile.Write(path, output =>
         {
-            format = FormatName, version = animation ? CurrentVersion : 2, width = grid.Width, height = grid.Height,
-            palette = palette.Select(p => p.ToUpperInvariant()).ToArray(),
-            layers = animation ? null : EncodeLayers(layers),
-            activeLayer = activeLayer,
-            frames = animation ? frames!.Select(f => new FrameDto
+            using var json = new Utf8JsonWriter(output);
+            void WriteLayers(IReadOnlyList<Layer> items)
             {
-                layers = EncodeLayers(f.Layers), activeLayer = f.ActiveLayer, tag = f.Tag, durationMs = f.DurationMs,
-            }).ToArray() : null,
-            activeFrame = animation ? activeFrame : null,
-            fps = animation ? framesPerSecond : null,
-            recoveryGeneration = recoveryGeneration,
-        };
-        string json = JsonSerializer.Serialize(dto);
-        if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes) throw new IOException($"工程文件超过 {MaxFileBytes / 1024 / 1024} MiB 上限，无法保存。");
-        AtomicFile.WriteText(path, json, overwrite);
+                json.WriteStartArray("layers");
+                foreach (var layer in items)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("name", layer.Name);
+                    json.WriteBoolean("visible", layer.Visible);
+                    json.WriteStartArray("pixels");
+                    var row = new StringBuilder(grid.Width * 11);
+                    for (int y = 0; y < grid.Height; y++)
+                    {
+                        json.WriteStringValue(EncodeRow(row, layer.Grid.RawPixels, grid.Width, y));
+                        if (json.BytesPending >= 65536) json.Flush();
+                        if (json.BytesCommitted + json.BytesPending > MaxFileBytes)
+                            throw new IOException("工程文件超过大小上限。");
+                    }
+                    json.WriteEndArray();
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+            }
+
+            json.WriteStartObject();
+            json.WriteString("format", FormatName);
+            json.WriteNumber("version", alpha ? CurrentVersion : animation ? 3 : 2);
+            json.WriteNumber("width", grid.Width);
+            json.WriteNumber("height", grid.Height);
+            json.WriteStartArray("palette");
+            foreach (string color in palette) json.WriteStringValue(color.ToUpperInvariant());
+            json.WriteEndArray();
+            json.WriteNumber("activeLayer", activeLayer);
+            if (animation)
+            {
+                json.WriteNumber("activeFrame", activeFrame);
+                json.WriteNumber("fps", framesPerSecond);
+                json.WriteStartArray("frames");
+                foreach (var frame in frames!)
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("activeLayer", frame.ActiveLayer);
+                    if (frame.Tag is not null) json.WriteString("tag", frame.Tag);
+                    if (frame.DurationMs is int ms) json.WriteNumber("durationMs", ms);
+                    WriteLayers(frame.Layers);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+            }
+            else WriteLayers(layers);
+            if (recoveryGeneration is Guid generation) json.WriteString("recoveryGeneration", generation);
+            json.WriteEndObject();
+            json.Flush();
+            if (json.BytesCommitted > MaxFileBytes) throw new IOException("工程文件超过大小上限。");
+        }, overwrite);
     }
 
     internal static string[] EncodeRows(PixelGrid grid) => EncodeRows(grid.RawPixels, grid.Width, grid.Height);
 
-    /// <summary>把逐像素数组编码为按行 RLE（token 形如 NxRRGGBBAA）；撤销历史与工程文件共用同一格式。</summary>
     internal static string[] EncodeRows(IReadOnlyList<int> pixels, int width, int height)
     {
+        var row = new StringBuilder(width * 11);
         var rows = new string[height];
-        for (int y = 0; y < height; y++)
-        {
-            var sb = new StringBuilder();
-            int x = 0;
-            while (x < width)
-            {
-                int color = pixels[y * width + x];
-                int run = 1;
-                while (x + run < width && pixels[y * width + x + run] == color) run++;
-                if (sb.Length > 0) sb.Append(',');
-                sb.Append(run).Append('x').Append(ToRgbaHex(color));
-                x += run;
-            }
-            rows[y] = sb.ToString();
-        }
-
+        for (int y = 0; y < height; y++) rows[y] = EncodeRow(row, pixels, width, y);
         return rows;
     }
 
-    /// <summary>规范格式的 8 位十六进制：RRGGBBAA 顺序；透明像素统一编码为 00000000。</summary>
-    private static string ToRgbaHex(int argb)
+    private static string EncodeRow(StringBuilder row, IReadOnlyList<int> pixels, int width, int y)
     {
-        if (argb == 0) return "00000000";
-        return Argb.ToRgbHex(argb) + "FF";   // 本程序非透明像素 alpha 恒为 FF
+        row.Clear();
+        Span<char> hex = stackalloc char[8];
+        for (int x = 0; x < width;)
+        {
+            int color = pixels[y * width + x];
+            int run = 1;
+            while (x + run < width && pixels[y * width + x + run] == color) run++;
+            if (x > 0) row.Append(',');
+            uint rgba = Argb.AlphaOf(color) == 0 ? 0 : System.Numerics.BitOperations.RotateLeft((uint)color, 8);
+            rgba.TryFormat(hex, out _, "X8");
+            row.Append(run).Append('x').Append(hex);
+            x += run;
+        }
+        return row.ToString();
     }
 
     // ---------- 载入 ----------
@@ -147,6 +159,16 @@ public static class ProjectFile
     /// 校验：format、version、width/height、palette、pixels（行数、每行 N 之和、十六进制合法性）。
     /// </summary>
     public static LoadResult? TryLoad(string path, out string error)
+    {
+        try { return LoadChecked(path, out error); }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException or OverflowException)
+        {
+            error = $"工程字段无效：{ex.Message}";
+            return null;
+        }
+    }
+
+    private static LoadResult? LoadChecked(string path, out string error)
     {
         error = "";
         JsonDocument doc;
@@ -170,7 +192,7 @@ public static class ProjectFile
             { error = $"format 字段必须是 \"{FormatName}\"。"; return null; }
 
             if (!root.TryGetProperty("version", out var ver) || ver.ValueKind != JsonValueKind.Number
-                || !ver.TryGetInt32(out int version) || (version != 1 && version != 2 && version != CurrentVersion))
+                || !ver.TryGetInt32(out int version) || version is < 1 or > CurrentVersion)
             { error = "工程版本不受支持。"; return null; }
 
             if (!TryGetDim(root, "width", out int width) || !TryGetDim(root, "height", out int height))
@@ -297,7 +319,7 @@ public static class ProjectFile
             int argb;
             string alphaHex = colorHex[6..];
             if (alphaHex == "00") argb = Argb.Transparent;              // 规范：AA=00 一律视为透明
-            else argb = Argb.FromRgbHex(colorHex[..6]);                 // 其余按不透明 RGB 处理
+            else argb = (Convert.ToInt32(alphaHex, 16) << 24) | Convert.ToInt32(colorHex[..6], 16);
 
             for (int i = 0; i < n; i++)
             {

@@ -6,6 +6,43 @@ namespace PixelCanvas.Tests;
 public sealed class RecoveryAndThumbnailTests
 {
     [Fact]
+    public void LoadingSecondAnimationStopsOldPreview() => UiTestSupport.RunInSta(() =>
+    {
+        using var dir = new TempDir();
+        using var form = new MainForm(4, 4);
+        UiTestSupport.Handle(form, new { action = "add_frame" });
+        UiTestSupport.Invoke(form, "TogglePreviewPlayback");
+        Assert.True(UiTestSupport.Field<bool>(form, "_previewPlaying"));
+        var frames = form.Session.Document.Frames;
+        string path = dir.File("new.pxproj");
+        ProjectFile.Save(path, frames[0].Layers, 0, ["123456"], frames: frames);
+        Assert.True(form.OpenProjectFromPath(path, false, false));
+        Assert.False(UiTestSupport.Field<bool>(form, "_previewPlaying"));
+        Assert.Equal(0, UiTestSupport.Field<int>(form, "_previewFrameIndex"));
+    });
+
+    [Fact]
+    public void RecoveryKeepsFinalStructureAndPixelUndo() => UiTestSupport.RunInSta(() =>
+    {
+        using var dir = new TempDir();
+        using var form = new MainForm(4, 4, null, null, dir.Path);
+        UiTestSupport.Handle(form, new { action = "add_layer" });
+        var frames = form.Session.Document.Frames;
+        var grid = frames[0].Layers[1].Grid;
+        frames[0].Layers[1].History.Commit(grid.Snapshot());
+        grid.Set(0, 0, 0x40123456);
+        var store = new RecoveryStore();
+        var path = dir.File("restore.pxproj");
+        Assert.True(store.Write(path, RecoveryStore.Capture(frames, ["112233"], 0, 8), store.Epoch));
+        Assert.Null(UiTestSupport.Invoke(form, "RestoreRecovery", new RecoveryStore.Candidate(path, DateTime.Now)));
+        Assert.Equal(0x40123456, UiTestSupport.ActiveGrid(form).Get(0, 0));
+        Assert.True((bool)UiTestSupport.Invoke(form, "StepHistory", false));
+        Assert.Equal(0, UiTestSupport.ActiveGrid(form).Get(0, 0));
+        Assert.False((bool)UiTestSupport.Invoke(form, "StepHistory", false));
+        Assert.Equal(2, UiTestSupport.CurrentFrame(form).Layers.Count);
+    });
+
+    [Fact]
     public void AutosaveKeepsTheCapturedRevisionWhileEditsContinue()
     {
         using var dir = new TempDir();
@@ -124,11 +161,11 @@ public sealed class RecoveryAndThumbnailTests
 
             UiTestSupport.Invoke(form, "ToggleAnimation");
             form.AdvancePlayback(249);
-            Assert.Equal(0, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(0, form.Session.Document.ActiveFrame);
             form.AdvancePlayback(250);
-            Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(1, form.Session.Document.ActiveFrame);
             form.AdvancePlayback(325);
-            Assert.Equal(0, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(0, form.Session.Document.ActiveFrame);
             UiTestSupport.Invoke(form, "ToggleAnimation");
         });
     }

@@ -1,8 +1,4 @@
 using System.Text.Json.Nodes;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
 
 namespace PixelCanvas;
 
@@ -50,8 +46,9 @@ internal static class McpCanvas
         for (int i = 0; i < layers.Count; i++)
         {
             if (layers[i].Grid.RawPixels.AsSpan().SequenceEqual(copies[i].Grid.RawPixels)) continue;
-            CommitEdit(layers[i], layers[i].Grid.Snapshot(), commit);
-            layers[i].Grid.Restore(copies[i].Grid.Snapshot());
+            var before = layers[i].Grid.Snapshot();
+            layers[i].Grid.Restore(copies[i].Grid.RawPixels);
+            CommitEdit(layers[i], before, commit);
             changed.Add(i);
         }
         return changed.ToArray();
@@ -123,9 +120,9 @@ internal static class McpCanvas
         foreach (var layer in layers) if (layer.Visible)
         {
             int pixel = layer.Grid.Get(x, y);
-            if (pixel != Argb.Transparent) color = pixel;
+            if (pixel != Argb.Transparent) color = Argb.Over(pixel, color);
         }
-        return new { x, y, color = color == Argb.Transparent ? "transparent" : "#" + Argb.ToRgbHex(color) };
+        return new { x, y, color = color == Argb.Transparent ? "transparent" : "#" + Argb.Hex(color) };
     }
 
     internal static int LayerIndex(JsonObject args, IReadOnlyList<Layer> layers, int active)
@@ -160,7 +157,7 @@ internal static class McpCanvas
             for (int dx = 0; dx < w; dx++)
             {
                 int color = grid.Get(x + dx, y + dy);
-                rows[dy][dx] = color == Argb.Transparent ? "transparent" : "#" + Argb.ToRgbHex(color);
+                rows[dy][dx] = color == Argb.Transparent ? "transparent" : "#" + Argb.Hex(color);
             }
         }
         return new { layer, x, y, width = w, height = h, pixels = rows };
@@ -186,23 +183,28 @@ internal static class McpCanvas
         bool mirrorH = Flag(args, "mirror_h"), mirrorV = Flag(args, "mirror_v");
         int[] before = layer.Grid.Snapshot();
         foreach (var p in validated)
-        {
-            layer.Grid.Set(p.X, p.Y, p.Color);
-            if (mirrorH) layer.Grid.Set(layer.Grid.Width - 1 - p.X, p.Y, p.Color);
-            if (mirrorV) layer.Grid.Set(p.X, layer.Grid.Height - 1 - p.Y, p.Color);
-            if (mirrorH && mirrorV) layer.Grid.Set(layer.Grid.Width - 1 - p.X, layer.Grid.Height - 1 - p.Y, p.Color);
-        }
+            PaintOps.ApplyBrush(layer.Grid, p.X, p.Y, 1, p.Color, mirrorH, mirrorV);
         bool changed = !layer.Grid.RawPixels.AsSpan().SequenceEqual(before);
         if (changed) commit?.Invoke(layer, before);
         return changed;
+    }
+
+    internal static int? GifBackground(JsonObject args)
+    {
+        if (args["background"] is null) return null;
+        if (args["alpha_threshold"] is not null) throw new ArgumentException("background 与 alpha_threshold 不能同时使用。");
+        return ParseColor(Text(args, "background"));
     }
 
     internal static int ParseColor(string color)
     {
         if (color.Equals("transparent", StringComparison.OrdinalIgnoreCase)) return Argb.Transparent;
         if (color.StartsWith('#')) color = color[1..];
+        if (color.Length == 8 && uint.TryParse(color, System.Globalization.NumberStyles.AllowHexSpecifier,
+            System.Globalization.CultureInfo.InvariantCulture, out uint rgba))
+            return (rgba & 255) == 0 ? 0 : (int)((rgba >> 8) | (rgba << 24));
         if (color.Length != 6 || !int.TryParse(color, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int rgb))
-            throw new ArgumentException("颜色必须为 #RRGGBB 或 transparent。");
+            throw new ArgumentException("颜色必须为 #RRGGBB、#RRGGBBAA 或 transparent。");
         return Argb.FromRgb(rgb);
     }
 
@@ -298,31 +300,15 @@ internal static class McpCanvas
         int index = LayerIndex(args, layers, active);
         if (action == "delete")
         {
-            if (args["confirm"]?.GetValue<bool>() != true) throw new ArgumentException("删除图层会丢掉该层像素（可用 canvas_undo 撤销），必须传入 confirm=true。");
-            if (layers.Count == 1) throw new ArgumentException("至少保留一个图层。");
-            beforeChange?.Invoke();
-            layers.RemoveAt(index);
-            if (index < active) active--;
-            else if (index == active) active = Math.Min(active, layers.Count - 1);
-            return (active, true);
+            if (args["confirm"]?.GetValue<bool>() != true) throw new ArgumentException("删除图层必须传入 confirm=true。");
+            return EditorService.Delete(layers, active, index, beforeChange);
         }
         if (action == "visibility")
         {
             if (args["visible"] is not JsonValue v || !v.TryGetValue<bool>(out bool visible)) throw new ArgumentException("visible 必须是布尔值。");
-            if (layers[index].Visible == visible) return (active, false);
-            beforeChange?.Invoke();
-            layers[index].Visible = visible;
-            return (active, true);
+            return EditorService.Visibility(layers, active, index, visible, beforeChange);
         }
-        int target = Number(args, "target_index");
-        if (target < 0 || target >= layers.Count) throw new ArgumentException("目标图层索引超出范围。");
-        if (target == index) return (active, false);
-        beforeChange?.Invoke();
-        var selected = layers[active];
-        var layer = layers[index];
-        layers.RemoveAt(index);
-        layers.Insert(target, layer);
-        return (layers.IndexOf(selected), true);
+        return EditorService.Move(layers, active, index, Number(args, "target_index"), beforeChange);
     }
 
     internal static string NewPath(JsonObject args, string key, string extension, string? source = null, bool animation = false)

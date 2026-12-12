@@ -268,7 +268,7 @@ public sealed class CanvasControl : Control
                     if (!layer.Visible) continue;
                     var source = layer.Grid.RawPixels;
                     for (int i = 0; i < pixels.Length; i++)
-                        if (source[i] != Argb.Transparent) pixels[i] = source[i];
+                        if (source[i] != Argb.Transparent) pixels[i] = Argb.Over(source[i], pixels[i]);
                 }
                 Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
             }
@@ -299,7 +299,7 @@ public sealed class CanvasControl : Control
                         if (!layer.Visible) continue;
                         var source = layer.Grid.RawPixels;
                         for (int x = 0; x < region.Width; x++)
-                            if (source[offset + x] != Argb.Transparent) _compositeRow[x] = source[offset + x];
+                            if (source[offset + x] != Argb.Transparent) _compositeRow[x] = Argb.Over(source[offset + x], _compositeRow[x]);
                     }
                 }
                 Marshal.Copy(_compositeRow, 0, IntPtr.Add(data.Scan0, y * data.Stride), region.Width);

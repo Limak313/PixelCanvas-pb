@@ -75,7 +75,7 @@ public static class PaintOps
                         int a = (int)((uint)startColor >> shift) & 255, b = (int)((uint)endColor >> shift) & 255;
                         return (int)Math.Round(a + (b - a) * t, MidpointRounding.AwayFromZero);
                     }
-                    int color = Argb.FromRgb((Blend(16) << 16) | (Blend(8) << 8) | Blend(0));
+                    int color = (Blend(24) << 24) | (Blend(16) << 16) | (Blend(8) << 8) | Blend(0);
                     grid.Set(x, y, color);
                 }
                 void Visit(int nx, int ny)

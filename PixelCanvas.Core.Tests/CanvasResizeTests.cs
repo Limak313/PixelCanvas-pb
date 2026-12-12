@@ -24,6 +24,20 @@ public class CanvasResizeTests
     }
 
     [Fact]
+    public void LegacyExtentSurvivesResizeAndExport()
+    {
+        using var dir = new TempDir();
+        var grid = new PixelGrid(1024, 1);
+        grid.Set(1023, 0, Argb.FromRgb(0x123456));
+        var resized = CanvasResize.ResizeGrid(grid, 1024, 2, 0, 0);
+        ProjectFile.Save(dir.File("large.pxproj"), [new Layer("a", resized)], 0, ["123456"]);
+        var loaded = ProjectFile.TryLoad(dir.File("large.pxproj"), out _)!;
+        Assert.Equal(grid.Get(1023, 0), loaded.Grid.Get(1023, 0));
+        PngExport.Save(dir.File("large.png"), loaded.Grid.RawPixels, 1024, 2, 1);
+        Assert.True(File.Exists(dir.File("large.png")));
+    }
+
+    [Fact]
     public void ComputeMarginDeltas_ReportsExpandAndCropSides()
     {
         var (left, right, top, bottom) = CanvasResize.ComputeMarginDeltas(8, 8, 10, 6, 2, -1);
@@ -98,8 +112,8 @@ public class CanvasResizeTests
     public void ResizeGrid_RejectsOutOfRangeDimensionsAndOffsets()
     {
         var grid = new PixelGrid(8, 8);
-        Assert.Throws<ArgumentOutOfRangeException>(() => CanvasResize.ResizeGrid(grid, 3, 8, 0, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => CanvasResize.ResizeGrid(grid, 8, 513, 0, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CanvasResize.ResizeGrid(grid, 0, 8, 0, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CanvasResize.ResizeGrid(grid, 8, 1025, 0, 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => CanvasResize.ResizeGrid(grid, 8, 8, -1025, 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => CanvasResize.ResizeGrid(grid, 8, 8, 0, 1025));
     }

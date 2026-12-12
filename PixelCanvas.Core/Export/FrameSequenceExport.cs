@@ -11,7 +11,7 @@ internal static class FrameSequenceExport
         internal object ToData() => new { directory = Directory, frameCount = FrameCount, width = Width, height = Height, scale = Scale, files = Files };
     }
 
-    internal static Result Save(string directory, string baseName, IReadOnlyList<AnimationFrame> frames, int scale = 1)
+    internal static Result Save(string directory, string baseName, IReadOnlyList<AnimationFrame> frames, int scale = 1, Action<int>? beforeFrame = null)
     {
         if (frames.Count is < 1 or > ProjectFile.MaxFrames) throw new ArgumentException($"帧数必须为 1–{ProjectFile.MaxFrames}。");
         if (scale is < 1 or > 16) throw new ArgumentException("放大倍数必须为 1–16。");
@@ -25,16 +25,32 @@ internal static class FrameSequenceExport
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
             throw new IOException("输出目录已存在且不为空，请换一个新目录。");
 
+        bool existing = Directory.Exists(directory);
         Directory.CreateDirectory(directory);
         var files = new string[frames.Count];
         int digits = Math.Max(3, frames.Count.ToString().Length);
-        for (int i = 0; i < frames.Count; i++)
+        try
         {
-            string path = Path.Combine(directory, $"{baseName}-{(i + 1).ToString().PadLeft(digits, '0')}.png");
-            if (File.Exists(path)) throw new IOException($"目标文件已存在：{Path.GetFileName(path)}");
-            PngExport.Save(path, FrameComposite.Flatten(frames[i], grid.Width, grid.Height), grid.Width, grid.Height, scale);
-            files[i] = path;
+            for (int i = 0; i < frames.Count; i++)
+            {
+                beforeFrame?.Invoke(i);
+                string path = Path.Combine(directory, $"{baseName}-{(i + 1).ToString().PadLeft(digits, '0')}.png");
+                if (File.Exists(path)) throw new IOException($"目标文件已存在：{Path.GetFileName(path)}");
+                PngExport.Save(path, FrameComposite.Flatten(frames[i], grid.Width, grid.Height), grid.Width, grid.Height, scale);
+                files[i] = path;
+            }
+            return new Result(directory, frames.Count, grid.Width, grid.Height, scale, files);
         }
-        return new Result(directory, frames.Count, grid.Width, grid.Height, scale, files);
+        catch
+        {
+            foreach (string? file in files)
+                if (file is not null) AtomicFile.TryDelete(file);
+            if (!existing)
+            {
+                try { Directory.Delete(directory, recursive: false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            throw;
+        }
     }
 }

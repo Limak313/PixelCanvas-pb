@@ -34,8 +34,7 @@ internal static class ImageImport
                 for (int x = 0; x < width; x++)
                 {
                     Color color = bitmap.GetPixel(x, y);
-                    alphaQuantized |= color.A is > 0 and < 255;
-                    pixels[y * width + x] = color.A < 128 ? Argb.Transparent : Argb.FromRgb(color.ToArgb());
+                    pixels[y * width + x] = color.A == 0 ? Argb.Transparent : color.ToArgb();
                 }
             return (pixels, new Size(width, height));
         }

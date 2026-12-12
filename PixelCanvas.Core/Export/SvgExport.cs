@@ -18,7 +18,11 @@ internal static class SvgExport
         var svg = new StringBuilder();
         svg.Append(CultureInfo.InvariantCulture, $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" shape-rendering=\"crispEdges\">\n");
         foreach (var rect in rects)
-            svg.Append(CultureInfo.InvariantCulture, $"<rect x=\"{rect.X}\" y=\"{rect.Y}\" width=\"{rect.Width}\" height=\"{rect.Height}\" fill=\"#{Argb.ToRgbHex(rect.Color)}\"/>\n");
+        {
+            int alpha = Argb.AlphaOf(rect.Color);
+            string opacity = alpha == 255 ? "" : FormattableString.Invariant($" fill-opacity=\"{alpha / 255d:0.######}\"");
+            svg.Append(CultureInfo.InvariantCulture, $"<rect x=\"{rect.X}\" y=\"{rect.Y}\" width=\"{rect.Width}\" height=\"{rect.Height}\" fill=\"#{Argb.ToRgbHex(rect.Color)}\"{opacity}/>\n");
+        }
         svg.Append("</svg>\n");
         AtomicFile.WriteText(path, svg.ToString(), overwrite);
         return rects.Count;

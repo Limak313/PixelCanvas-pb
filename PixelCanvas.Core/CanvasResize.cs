@@ -19,8 +19,8 @@ public enum CanvasAnchor
 /// </summary>
 public static class CanvasResize
 {
-    public const int MinSize = 4;
-    public const int MaxSize = 512;
+    public const int MinSize = 1;
+    public const int MaxSize = ProjectFile.MaxSide;
     public const int MinOffset = -1024;
     public const int MaxOffset = 1024;
 

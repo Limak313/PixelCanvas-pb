@@ -12,6 +12,7 @@ internal sealed class RecoveryStore
     private readonly object _publishLock = new();
     private long _epoch;
 
+    internal bool JournalUnavailable { get; private set; }
     internal long Epoch => Volatile.Read(ref _epoch);
 
     // Once this returns, an earlier worker can only finish and clean up its staging files.
@@ -35,6 +36,33 @@ internal sealed class RecoveryStore
         return new Snapshot(copy, palette.ToArray(), activeFrame, fps, UndoJournal.Capture(frames));
     }
 
+    // Copy on the owning UI thread in small slices. Revalidate before touching a live list again.
+    internal static async Task<Snapshot?> CaptureAsync(IReadOnlyList<AnimationFrame> frames,
+        IReadOnlyList<string> palette, int activeFrame, int fps, Func<bool> stillCurrent)
+    {
+        var copies = new AnimationFrame[frames.Count];
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        for (int f = 0; f < frames.Count; f++)
+        {
+            var source = frames[f];
+            var layers = new List<Layer>(source.Layers.Count);
+            copies[f] = new AnimationFrame(layers, source.ActiveLayer) { Tag = source.Tag, DurationMs = source.DurationMs };
+            foreach (var layer in source.Layers)
+            {
+                var grid = new PixelGrid(layer.Grid.Width, layer.Grid.Height);
+                grid.Restore(layer.Grid.RawPixels);
+                layers.Add(new Layer(layer.Name, grid, layer.Visible));
+                if (timer.ElapsedMilliseconds >= 4)
+                {
+                    await Task.Delay(1);
+                    if (!stillCurrent()) return null;
+                    timer.Restart();
+                }
+            }
+        }
+        return stillCurrent() ? new Snapshot(copies, palette.ToArray(), activeFrame, fps, UndoJournal.Capture(frames)) : null;
+    }
+
     internal bool Write(string path, Snapshot snapshot, long epoch)
     {
         if (Epoch != epoch) return false;
@@ -55,8 +83,15 @@ internal sealed class RecoveryStore
                 if (_epoch != epoch) return false;
                 File.Move(projectStage, path, overwrite: true);
                 // A journal left behind after a failed replace will have a different generation.
-                try { File.Move(journalStage, Path.ChangeExtension(path, ".undo"), overwrite: true); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                try
+                {
+                    File.Move(journalStage, Path.ChangeExtension(path, ".undo"), overwrite: true);
+                    JournalUnavailable = false;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    JournalUnavailable = true;
+                }
             }
             return true;
         }

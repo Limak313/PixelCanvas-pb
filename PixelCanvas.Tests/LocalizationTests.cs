@@ -91,7 +91,7 @@ public class LocalizationTests
                 Assert.Equal(1, placementCombo.SelectedIndex);
                 Assert.Equal("居中", placementCombo.SelectedItem);
                 Assert.Equal(sizeIndexBefore, sizeCombo.SelectedIndex);
-                Assert.False(UiTestSupport.Field<bool>(form, "_dirty"));
+                Assert.False(form.Session.Dirty);
                 Assert.Equal("检查更新", UiTestSupport.Field<LinkLabel>(form, "_updateLink").Text);
                 Assert.Equal("中文 ▾", UiTestSupport.Field<LinkLabel>(form, "_languageLink").Text);
                 AssertStatusBarLabelsFitText(form);
@@ -103,7 +103,7 @@ public class LocalizationTests
                 Assert.Equal(1, placementCombo.SelectedIndex);
                 Assert.Equal("Center", placementCombo.SelectedItem);
                 Assert.Equal(sizeIndexBefore, sizeCombo.SelectedIndex);
-                Assert.False(UiTestSupport.Field<bool>(form, "_dirty"));
+                Assert.False(form.Session.Dirty);
                 Assert.Equal("Updates", UiTestSupport.Field<LinkLabel>(form, "_updateLink").Text);
                 Assert.Equal("EN ▾", UiTestSupport.Field<LinkLabel>(form, "_languageLink").Text);
                 AssertStatusBarLabelsFitText(form);

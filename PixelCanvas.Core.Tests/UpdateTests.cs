@@ -223,6 +223,17 @@ public class UpdateServiceTests
 
 public class UpdatePreferencesTests
 {
+    [Theory]
+    [InlineData("[]", true)]
+    [InlineData("{\"autoCheck\":false,\"lastCheckUtc\":null}", false)]
+    [InlineData("{\"autoCheck\":false,\"lastCheckUtc\":42}", false)]
+    public void Load_InvalidShapeOrTimestampDoesNotPreventStartup(string json, bool autoCheck)
+    {
+        using var dir = new TempDir();
+        File.WriteAllText(UpdatePreferencesFile.FilePath(dir.Path), json);
+        Assert.Equal(new UpdatePreferences(autoCheck), UpdatePreferencesFile.Load(dir.Path));
+    }
+
     [Fact]
     public void Load_MissingFileReturnsAutoCheckEnabled()
     {

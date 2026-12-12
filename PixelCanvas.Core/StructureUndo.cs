@@ -42,6 +42,7 @@ public sealed class StructureUndo
         internal readonly int ActiveFrame;
         internal readonly long Seq;
         internal readonly long Bytes;
+        internal int? Fps { get; init; }
 
         internal Snapshot(FrameState[] frames, int activeFrame, long seq, long bytes)
         {
@@ -70,8 +71,8 @@ public sealed class StructureUndo
     public long RedoSeq => _redo.Count > 0 ? _redo[^1].Seq : long.MaxValue;
 
     /// <summary>当前结构的快照，供撤销 / 重做把现状压入对侧栈。</summary>
-    public Snapshot Capture(IReadOnlyList<AnimationFrame> frames, int activeFrame) =>
-        new(frames.Select(frame => new FrameState(frame)).ToArray(), activeFrame, History.NextSeq(), EstimateBytes(frames));
+    public Snapshot Capture(IReadOnlyList<AnimationFrame> frames, int activeFrame, int? fps = null) =>
+        new(frames.Select(frame => new FrameState(frame)).ToArray(), activeFrame, History.NextSeq(), EstimateBytes(frames)) { Fps = fps };
 
     /// <summary>把快照结构写回帧对象（图层列表、当前图层、可见性、名称），返回该快照的帧序列。</summary>
     public IReadOnlyList<AnimationFrame> Restore(Snapshot snapshot)
@@ -97,14 +98,14 @@ public sealed class StructureUndo
         _redo.Clear();
         _undo.Add(before);
         while (_undo.Count > MaxSteps) _undo.RemoveAt(0);
-        while (_undo.Count > 1 && RetainedBytes() > MaxPixelBytes) _undo.RemoveAt(0);
+        while (_undo.Count > 1 && RetainedBytes() > Math.Max(MaxPixelBytes, before.Bytes)) _undo.RemoveAt(0);
     }
 
     public Snapshot Undo(Snapshot current)
     {
         if (!CanUndo) throw new InvalidOperationException("没有可撤销的结构操作。");
         var entry = Pop(_undo);
-        _redo.Add(new Snapshot(current.Frames, current.ActiveFrame, entry.Seq, current.Bytes));
+        _redo.Add(new Snapshot(current.Frames, current.ActiveFrame, entry.Seq, current.Bytes) { Fps = entry.Fps.HasValue ? current.Fps : null });
         return entry;
     }
 
@@ -112,7 +113,7 @@ public sealed class StructureUndo
     {
         if (!CanRedo) throw new InvalidOperationException("没有可重做的结构操作。");
         var entry = Pop(_redo);
-        _undo.Add(new Snapshot(current.Frames, current.ActiveFrame, entry.Seq, current.Bytes));
+        _undo.Add(new Snapshot(current.Frames, current.ActiveFrame, entry.Seq, current.Bytes) { Fps = entry.Fps.HasValue ? current.Fps : null });
         return entry;
     }
 
@@ -134,7 +135,12 @@ public sealed class StructureUndo
     private long RetainedBytes()
     {
         long total = 0;
-        foreach (var entry in _undo) total += entry.Bytes;
+        var grids = new HashSet<PixelGrid>(ReferenceEqualityComparer.Instance);
+        foreach (var entry in _undo)
+            foreach (var frame in entry.Frames)
+                foreach (var layer in frame.Layers)
+                    if (grids.Add(layer.Grid))
+                        total += (long)layer.Grid.RawPixels.Length * sizeof(int);
         return total;
     }
 

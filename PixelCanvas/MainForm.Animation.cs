@@ -9,7 +9,6 @@ public sealed partial class MainForm
     private readonly System.Windows.Forms.Timer _animationTimer = new();
     private readonly System.Windows.Forms.Timer _previewTimer = new();
     private readonly Stopwatch _previewPlayClock = new();
-    private readonly StructureUndo _structureUndo = new();
     private FrameTimeline? _timeline;
     private CheckBox? _onionCheck;
     private NumericUpDown _fpsControl = null!;
@@ -30,28 +29,12 @@ public sealed partial class MainForm
     }
 
     /// <summary>记录一次结构改动之前的快照；结构改动属于新动作，所有重做同时失效。</summary>
-    private void RecordStructure()
-    {
-        var before = _structureUndo.Capture(_frames, _activeFrame);
-        ClearRedoBranch();
-        _structureUndo.Commit(before);
-        UpdateUndoButtons();
-    }
+    private void RecordStructure() => RecordStructureChange(false);
 
-    /// <summary>把帧与图层结构恢复到快照状态，并重建画布、图层列表与时间轴绑定。</summary>
-    private void RestoreStructureSnapshot(StructureUndo.Snapshot snapshot)
+    private void RecordStructureChange(bool includeFps)
     {
-        int oldWidth = ActiveGrid.Width, oldHeight = ActiveGrid.Height;
-        _frames = _structureUndo.Restore(snapshot).ToList();
-        _activeFrame = snapshot.ActiveFrame;
-        RestartPreviewClock();
-        if (ActiveGrid.Width != oldWidth || ActiveGrid.Height != oldHeight)
-            RefreshCanvasSize();
-        else
-        {
-            _timeline?.ClearThumbnails();
-            RefreshFrame();
-        }
+        Session.History.RecordStructure(includeFps);
+        UpdateUndoButtons();
     }
 
     private Control BuildAnimationBar()

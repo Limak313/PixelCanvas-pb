@@ -22,7 +22,7 @@ Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主
 
 要一次查询多个操作，可传 `{"actions":["canvas_reference_info","canvas_import_frame","canvas_export_png"]}`，最多 32 个，结果按请求顺序返回。`action` 与 `actions` 不能同时提供；有未知名称时整次查询返回错误。
 
-当前工程与绘画采用二值透明：导入帧时 alpha 小于 128 的像素变为透明，其余变为不透明；读取工程时 alpha 为 0 视为透明，其他值视为不透明，保存时只写入 00 或 FF。PNG 导出不能保留半透明像素，手工写入半透明 `.pxproj` 也不能绕过此限制。需要精确保留半透明时，应保留原始图像并在支持完整 alpha 的工具中处理。
+像素支持 #RRGGBB、#RRGGBBAA 与 transparent。含半透明像素时保存为 v4。GIF 可选 alpha_threshold（1–255，默认 128，低于阈值透明）或 background（不透明 #RRGGBB），二者互斥。
 
 ## 正在运行的画布
 
@@ -36,7 +36,7 @@ Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主
 - `canvas_reference_info`、`canvas_reference_image`：读取窗口中已加载参考图的信息和 PNG 预览，预览最长边最多 512 像素，不修改画布；参考图不会保存在工程中。
 - `canvas_paint_pixels`：批量修改像素，单次最多 4096 个，一次调用对应一步撤销。
 - `canvas_draw_shape`：绘制直线、空心或实心矩形/椭圆（`filled=true` 仅支持 `rectangle`/`ellipse`，`size` 支持 1–32），一次调用对应一步撤销。
-- `canvas_fill`、`canvas_gradient`：在起点所在的四连通同色区域填充纯色或线性渐变，一次调用对应一步撤销；渐变起止颜色为不透明的 `#RRGGBB`。
+- `canvas_fill`、`canvas_gradient`：在起点所在的四连通同色区域填充纯色或线性渐变，一次调用对应一步撤销；渐变起止颜色为`#RRGGBB` 或非零 Alpha 的 `#RRGGBBAA`。
 - `canvas_copy_region`、`canvas_move_region`：将矩形区域复制或移动到同图层的指定位置，源和目标需完整位于画布内；透明像素不覆盖目标，移动会清除源区域，可撤销。
 - `canvas_add_layer`、`canvas_rename_layer`、`canvas_duplicate_layer`、`canvas_merge_layer_down`、`canvas_undo`、`canvas_redo`：新建、重命名、复制、向下合并图层和撤销 / 重做；向下合并要求目标图层与下方图层均可见。
 - `canvas_delete_layer`、`canvas_move_layer`、`canvas_set_layer_visibility`：删除、排序和设置图层显隐，三者都可用 `canvas_undo` 撤销。索引从底层 0 开始；删除须明确提供 `confirm: true`，且至少保留一层。
@@ -45,11 +45,11 @@ Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主
 - `canvas_open_project`：将绝对路径的工程打开到窗口；有未保存修改时拒绝操作。
 - `canvas_save_project`：保存当前工程；未命名画布省略路径时使用默认目录，已有路径的工程会保存回原文件。另存副本使用 `canvas_save_copy`。
 
-用户正在拖动画布或绘制时，实时操作会返回错误，避免打断当前操作。隐藏图层不能绘制。批量像素写入在修改前检查所有参数；颜色格式为 `#RRGGBB` 或 `transparent`。
+用户正在拖动画布或绘制时，实时操作会返回错误，避免打断当前操作。隐藏图层不能绘制。批量像素写入在修改前检查所有参数；颜色格式为 `#RRGGBB`、`#RRGGBBAA` 或 `transparent`。
 
 多帧工程中，画布工具操作当前帧；`canvas_info` 返回帧数、当前帧索引、帧率和播放状态。`canvas_add_frame`、`canvas_select_frame`、`canvas_delete_frame`、`canvas_import_frame` 和 `canvas_set_playback` 可管理当前窗口的动画帧；帧索引从 0 开始，删除需明确确认，确认后仍可用 `canvas_undo` 撤销。播放期间修改画布的 MCP 请求会被拒绝，停止播放后可继续编辑。工程文件工具修改当前帧并另存时会保留其他帧。
 
-`canvas_import_frame` 的结果包含 `alphaQuantized`。遇到半透明像素时该字段为 `true`。低于 128 的 alpha 转为透明，其余转为不透明。
+canvas_import_frame 保留半透明像素，兼容字段 alphaQuantized 返回 false。
 
 `canvas_info` 返回当前帧的 `frameTag` 和实际使用的 `frameDurationMs`。单帧时长可在桌面「帧属性」中设定，播放和 GIF 导出会使用指定时长。GIF 的 `fps` 只决定采用工程帧率的帧在导出时的默认时长。
 
@@ -67,7 +67,7 @@ Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主
 
 `canvas_export_frame_sequence` 把全部帧按顺序写成 PNG 序列到 `directory`（必须是新目录或空目录，已有文件不覆盖），文件名默认 `frame-001.png`、`frame-002.png`…，可用 `base_name` 改前缀、`scale` 指定 1–16 倍。返回 `directory`、`frameCount`、`width`、`height`、`scale` 与 `files` 列表；适合游戏引擎逐帧导入。该动作只作用于运行中的画布，磁盘工程请先 `canvas_open_project` 或按需用 `project_export_png` 逐帧处理。
 
-`canvas_replace_color` 在当前帧指定图层替换所有匹配的 `from_color`，支持目标 `to_color` 为 `#RRGGBB` 或 `transparent`，作为一步撤销。`canvas_palette_get` / `canvas_palette_set` 读取或替换工程调色板，`canvas_palette_save` / `canvas_palette_load` 支持保存和加载 `.pxpal`、`.hex`（Lospec）与 `.gpl`（GIMP）调色板；更改调色板不改变画布像素，也不进入画布撤销历史。文件最多 128 KiB、最多 1024 色，输出不覆盖已有文件。
+`canvas_replace_color` 在当前帧指定图层替换所有匹配的 `from_color`，支持目标 `to_color` 为 `#RRGGBB`、`#RRGGBBAA` 或 `transparent`，作为一步撤销。`canvas_palette_get` / `canvas_palette_set` 读取或替换工程调色板，`canvas_palette_save` / `canvas_palette_load` 支持保存和加载 `.pxpal`、`.hex`（Lospec）与 `.gpl`（GIMP）调色板；更改调色板不改变画布像素，也不进入画布撤销历史。文件最多 128 KiB、最多 1024 色，输出不覆盖已有文件。
 
 `canvas_export_presets_list`、`canvas_export_presets_put`、`canvas_export_presets_delete` 和 `canvas_export_with_preset` 管理并应用本机预设。格式为 `png`、`gif`、`sheet`。可设 `scale`、GIF `fps`、精灵表 `columns` 和 `metadata`，以及可留空的绝对目录。覆盖同名预设需 `overwrite=true`，删除需 `confirm=true`。GIF 预设帧率只影响导出。预设保存在本机 LocalAppData 的 PixelCanvas 目录。
 
@@ -99,7 +99,7 @@ dotnet test PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
 
 ### 批量绘画与保存导出
 
-`canvas_batch_paint` 的 `operations` 按顺序支持 `paint`、`shape`、`fill`、`gradient`，各操作使用原工具的参数，并用 `type` 指定类型。一次最多 64 个操作、合计 16384 个像素（单个 paint 最多 4096）。全部成功才应用；每个发生变化的图层各有一步撤销，仅作用于当前帧。
+`canvas_batch_paint` 的 `operations` 按顺序支持 `paint`、`shape`、`fill`、`gradient`，各操作使用原工具的参数，并用 `type` 指定类型。一次最多 64 个操作、合计 16384 个像素（单个 paint 最多 4096）。全部成功才应用；默认整批跨图层一步撤销，显式指定 layer 时仅作用于该层，仅作用于当前帧。
 
 `canvas_save_and_export` 接收 `png_path`（不存在的 PNG 绝对路径）、可选 `scale`（1–16），可选 `project_path`（不存在的 .pxproj 绝对路径），省略路径时使用默认目录。已有工程沿用当前路径并检查外部修改；PNG 仅导出当前帧。结果分别提供 `projectSaved` 和 `pngExported`，导出失败时工程可能已保存，返回 `error` 说明原因。
 

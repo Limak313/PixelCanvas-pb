@@ -18,7 +18,7 @@ internal static class FrameComposite
             if (!layer.Visible) continue;
             var source = layer.Grid.RawPixels;
             if (source.Length != pixels.Length) throw new ArgumentException("图层尺寸与画布不一致。");
-            for (int i = 0; i < pixels.Length; i++) if (source[i] != Argb.Transparent) pixels[i] = source[i];
+            for (int i = 0; i < pixels.Length; i++) if (source[i] != Argb.Transparent) pixels[i] = Argb.Over(source[i], pixels[i]);
         }
     }
 

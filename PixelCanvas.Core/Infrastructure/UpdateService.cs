@@ -315,8 +315,10 @@ internal static class UpdatePreferencesFile
             if (stream.Length > 64 * 1024) return new UpdatePreferences();
             using var document = JsonDocument.Parse(stream);
             var rootNode = document.RootElement;
+            if (rootNode.ValueKind != JsonValueKind.Object) return new UpdatePreferences();
             bool auto = !rootNode.TryGetProperty("autoCheck", out var autoNode) || autoNode.ValueKind != JsonValueKind.False;
             DateTimeOffset? last = rootNode.TryGetProperty("lastCheckUtc", out var lastNode)
+                && lastNode.ValueKind == JsonValueKind.String
                 && lastNode.TryGetDateTimeOffset(out var value) ? value : null;
             return new UpdatePreferences(auto, last);
         }

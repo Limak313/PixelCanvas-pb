@@ -147,7 +147,8 @@ public sealed partial class MainForm
 
     private void SaveUpdatePreferences()
     {
-        try { UpdatePreferencesFile.Save(AppPaths.LocalAppDataRoot, _updatePreferences); }
+        if (_preferencesRoot is null) return;
+        try { UpdatePreferencesFile.Save(_preferencesRoot, _updatePreferences); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
     }
 

@@ -6,6 +6,7 @@ public sealed class HistoryBudget
     public const long DefaultMaxBytes = 64L * 1024 * 1024;
     private readonly long _maxBytes;
     private long _bytes;
+    internal long RetainedBytes => _bytes;
     private readonly LinkedList<History.Entry> _entries = new();
 
     public HistoryBudget(long maxBytes = DefaultMaxBytes)
@@ -39,6 +40,7 @@ public sealed class History
         internal readonly History Owner;
         internal readonly int[] Pixels;
         internal readonly long Seq;
+        internal bool Delta { get; init; }
         internal LinkedListNode<Entry>? Node;
         internal Entry(History owner, int[] pixels, long seq) { Owner = owner; Pixels = pixels; Seq = seq; }
     }
@@ -63,9 +65,9 @@ public sealed class History
     /// <summary>栈顶待重做动作的序号；为空时返回 <see cref="long.MaxValue"/>。</summary>
     public long RedoSeq => _redo.Count > 0 ? _redo[^1].Seq : long.MaxValue;
 
-    private void Push(List<Entry> stack, int[] pixels, long seq)
+    private void Push(List<Entry> stack, int[] pixels, long seq, bool delta = false)
     {
-        var entry = new Entry(this, pixels, seq);
+        var entry = new Entry(this, pixels, seq) { Delta = delta };
         stack.Add(entry);
         _budget.Add(entry);
     }
@@ -91,27 +93,61 @@ public sealed class History
         stack.Clear();
     }
 
-    public void Commit(int[] beforeSnapshot)
+    public void Commit(int[] beforeSnapshot) => Commit(beforeSnapshot, NextSeq());
+
+    internal void Commit(int[] beforeSnapshot, long sequence)
     {
         ClearStack(_redo);
-        Push(_undo, beforeSnapshot, NextSeq());
+        Push(_undo, beforeSnapshot, sequence);
         if (_undo.Count > MaxSteps) Evict(_undo[0]);
     }
 
-    public int[] Undo(int[] currentSnapshot)
+    // Short arrays are (index, previous value) pairs. Dense edits keep their original buffer.
+    internal void CommitChange(int[] before, int[] after, long seq)
     {
-        if (!CanUndo) throw new InvalidOperationException("没有可撤销的历史。");
-        var entry = Pop(_undo);
-        Push(_redo, currentSnapshot, entry.Seq);   // 重做条目沿用被撤销动作的序号
-        return entry.Pixels;
+        if (before.Length != after.Length) throw new ArgumentException("History dimensions differ.");
+        int count = 0;
+        for (int i = 0; i < before.Length; i++)
+            if (before[i] != after[i] && ++count * 2 >= before.Length)
+            {
+                Commit(before, seq);
+                return;
+            }
+        if (count == 0) return;
+        var patch = new int[count * 2];
+        for (int i = 0, p = 0; i < before.Length; i++)
+        {
+            if (before[i] == after[i]) continue;
+            patch[p++] = i;
+            patch[p++] = before[i];
+        }
+        ClearRedo();
+        Push(_undo, patch, seq, true);
+        if (_undo.Count > MaxSteps) Evict(_undo[0]);
     }
 
-    public int[] Redo(int[] currentSnapshot)
+    public int[] Undo(int[] currentSnapshot) => Transfer(_undo, _redo, currentSnapshot);
+    public int[] Redo(int[] currentSnapshot) => Transfer(_redo, _undo, currentSnapshot);
+
+    private int[] Transfer(List<Entry> from, List<Entry> to, int[] current)
     {
-        if (!CanRedo) throw new InvalidOperationException("没有可重做的历史。");
-        var entry = Pop(_redo);
-        Push(_undo, currentSnapshot, entry.Seq);
-        return entry.Pixels;
+        if (from.Count == 0) throw new InvalidOperationException("没有可用的历史。");
+        var entry = Pop(from);
+        if (!entry.Delta)
+        {
+            Push(to, current, entry.Seq);
+            return entry.Pixels;
+        }
+        var inverse = (int[])entry.Pixels.Clone();
+        var result = (int[])current.Clone();
+        for (int p = 0; p < inverse.Length; p += 2)
+        {
+            int index = inverse[p];
+            inverse[p + 1] = current[index];
+            result[index] = entry.Pixels[p + 1];
+        }
+        Push(to, inverse, entry.Seq, true);
+        return result;
     }
 
     /// <summary>清空重做栈：结构改动等新动作发生后，重做不再可用。</summary>
@@ -129,12 +165,12 @@ public sealed class History
     /// 用磁盘内容重建两个栈（顺序与内存一致：旧 → 新），并把全局动作序号推进到已见的最大值，
     /// 避免恢复出的旧序号大于后续新动作、导致撤销顺序错乱。
     /// </summary>
-    internal void Restore(IReadOnlyList<(int[] Pixels, long Seq)> undo, IReadOnlyList<(int[] Pixels, long Seq)> redo)
+    internal void Restore(IReadOnlyList<(int[] Pixels, long Seq)> undo, IReadOnlyList<(int[] Pixels, long Seq)> redo, int pixelCount = 0)
     {
         Clear();
-        foreach (var entry in undo) { Push(_undo, entry.Pixels, entry.Seq); ReserveSeq(entry.Seq); }
+        foreach (var entry in undo) { Push(_undo, entry.Pixels, entry.Seq, entry.Pixels.Length < pixelCount); ReserveSeq(entry.Seq); }
         while (_undo.Count > MaxSteps) Evict(_undo[0]);
-        foreach (var entry in redo) { Push(_redo, entry.Pixels, entry.Seq); ReserveSeq(entry.Seq); }
+        foreach (var entry in redo) { Push(_redo, entry.Pixels, entry.Seq, entry.Pixels.Length < pixelCount); ReserveSeq(entry.Seq); }
         while (_redo.Count > MaxSteps) Evict(_redo[0]);
     }
 

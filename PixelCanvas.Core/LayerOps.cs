@@ -57,7 +57,7 @@ public static class LayerOps
         for (int i = 0; i < topPixels.Length; i++)
         {
             if (topPixels[i] != Argb.Transparent)
-                destPixels[i] = topPixels[i];
+                destPixels[i] = Argb.Over(topPixels[i], destPixels[i]);
         }
 
         var merged = new Layer(bottom.Name, mergedGrid, bottom.Visible);

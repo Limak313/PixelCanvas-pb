@@ -9,7 +9,7 @@ internal static class GifExport
     /// 可选的固定索引色（ARGB，最多 255 色，不含透明）；按给定顺序写入全局色表，
     /// 画面外的颜色映射到最近色。传 null 时保持原有行为：≤255 色精确输出，超出则用内置色板量化。
     /// </param>
-    internal static void Save(string path, IReadOnlyList<AnimationFrame> frames, int fps, int scale, bool overwrite = false, IReadOnlyList<int>? palette = null)
+    internal static void Save(string path, IReadOnlyList<AnimationFrame> frames, int fps, int scale, bool overwrite = false, IReadOnlyList<int>? palette = null, int threshold = 128, int? background = null)
     {
         if (frames.Count is < 1 or > ProjectFile.MaxFrames || fps is < 1 or > ProjectFile.MaxFps || scale is < 1 or > 16)
             throw new ArgumentException("帧数、帧率或缩放倍数不合法。");
@@ -19,6 +19,17 @@ internal static class GifExport
         foreach (var frame in frames)
             if (frame.Layers.Count == 0 || frame.Layers.Any(l => l.Grid.Width != grid.Width || l.Grid.Height != grid.Height))
                 throw new ArgumentException("动画帧尺寸不一致。");
+
+        if (threshold is < 1 or > 255 || background is int bg && Argb.AlphaOf(bg) != 255)
+            throw new ArgumentException("GIF threshold must be 1–255 and background must be opaque.");
+        int[] ConvertFrame(AnimationFrame frame)
+        {
+            var output = FrameComposite.Flatten(frame, grid.Width, grid.Height);
+            for (int i = 0; i < output.Length; i++)
+                output[i] = background is int matte ? Argb.Over(output[i], matte) :
+                    Argb.AlphaOf(output[i]) < threshold ? 0 : Argb.FromRgb(output[i]);
+            return output;
+        }
 
         int[]? fixedPalette = null;
         Dictionary<int, int>? fixedIndex = null;
@@ -33,7 +44,7 @@ internal static class GifExport
         {
             foreach (var frame in frames)
             {
-                foreach (int color in FrameComposite.Flatten(frame, grid.Width, grid.Height))
+                foreach (int color in ConvertFrame(frame))
                 {
                     if (color == Argb.Transparent || colors.ContainsKey(color)) continue;
                     if (colors.Count == 255) { quantize = true; break; }
@@ -105,7 +116,7 @@ internal static class GifExport
                 writer.Write(new byte[] { 0x21, 0xF9, 4, 9 }); writer.Write((ushort)delay); writer.Write((byte)0); writer.Write((byte)0);
                 writer.Write((byte)0x2C); writer.Write((ushort)0); writer.Write((ushort)0); writer.Write((ushort)width); writer.Write((ushort)height); writer.Write((byte)0);
                 writer.Write((byte)8);
-                int[] pixels = FrameComposite.Flatten(frames[frameIndex], grid.Width, grid.Height);
+                int[] pixels = ConvertFrame(frames[frameIndex]);
                 using var compressed = new MemoryStream();
                 int bitBuffer = 0, bitCount = 0, count = 0;
                 void Code(int value) { bitBuffer |= value << bitCount; bitCount += 9; while (bitCount >= 8) { compressed.WriteByte((byte)bitBuffer); bitBuffer >>= 8; bitCount -= 8; } }

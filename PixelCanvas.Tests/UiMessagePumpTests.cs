@@ -47,7 +47,7 @@ public sealed class UiMessagePumpTests
             using var poll = new System.Windows.Forms.Timer { Interval = 50 };
             poll.Tick += (_, _) =>
             {
-                if (UiTestSupport.Field<int>(form, "_activeFrame") == 0) return;
+                if (form.Session.Document.ActiveFrame == 0) return;
                 finished = true;
                 poll.Stop();
                 Application.ExitThread();
@@ -67,7 +67,7 @@ public sealed class UiMessagePumpTests
 
             Assert.False(timedOut, "Application.Run 消息泵在 6 秒内没有完成播放切帧。");
             Assert.True(ticks > 0, "真实消息泵没有触发播放定时器。");
-            Assert.Equal(1, UiTestSupport.Field<int>(form, "_activeFrame"));
+            Assert.Equal(1, form.Session.Document.ActiveFrame);
         });
     }
 }

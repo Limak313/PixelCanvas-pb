@@ -18,7 +18,7 @@ internal static class UndoJournal
 
     internal const long MaxFileBytes = 128L * 1024 * 1024;
     private const string Magic = "PCUJ";
-    private const byte FormatVersion = 2;
+    private const byte FormatVersion = 4; // 1/2 legacy, 3/4 support sparse entries; even versions carry a generation.
 
     internal sealed record LayerStacks((int[] Pixels, long Seq)[] Undo, (int[] Pixels, long Seq)[] Redo);
 
@@ -39,7 +39,7 @@ internal static class UndoJournal
             using var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: true);
             using var writer = new BinaryWriter(gzip, Encoding.UTF8, leaveOpen: true);
             writer.Write(Encoding.ASCII.GetBytes(Magic));
-            writer.Write(generation.HasValue ? FormatVersion : (byte)1);
+            writer.Write(generation.HasValue ? FormatVersion : (byte)3);
             if (generation is { } id) writer.Write(id.ToByteArray());
             writer.Write(width);
             writer.Write(height);
@@ -78,9 +78,9 @@ internal static class UndoJournal
                 byte version = reader.ReadByte();
                 if (generation is { } id)
                 {
-                    if (version != FormatVersion || !reader.ReadBytes(16).AsSpan().SequenceEqual(id.ToByteArray())) return false;
+                    if (version is not (2 or FormatVersion) || !reader.ReadBytes(16).AsSpan().SequenceEqual(id.ToByteArray())) return false;
                 }
-                else if (version != 1) return false;
+                else if (version is not (1 or 3)) return false;
                 int width = reader.ReadInt32(), height = reader.ReadInt32(), frameCount = reader.ReadInt32();
                 if (width != grid.Width || height != grid.Height || frameCount != frames.Count) return false;
                 foreach (var frame in frames)
@@ -89,9 +89,9 @@ internal static class UndoJournal
                     if (layerCount != frame.Layers.Count) return false;
                     foreach (var layer in frame.Layers)
                     {
-                        var undo = ReadStack(reader, MaxUndoEntries, width, height);
+                        var undo = ReadStack(reader, MaxUndoEntries, width, height, version >= 3);
                         if (undo is null) return false;
-                        var redo = ReadStack(reader, MaxRedoEntries, width, height);
+                        var redo = ReadStack(reader, MaxRedoEntries, width, height, version >= 3);
                         if (redo is null) return false;
                         plan.Add((layer, undo, redo));
                     }
@@ -100,7 +100,7 @@ internal static class UndoJournal
 
             foreach (var item in plan)
             {
-                item.Layer.History.Restore(item.Undo, item.Redo);
+                item.Layer.History.Restore(item.Undo, item.Redo, grid.RawPixels.Length);
                 restoredSteps += item.Undo.Count + item.Redo.Count;
             }
             return true;
@@ -119,11 +119,18 @@ internal static class UndoJournal
         foreach (var entry in entries)
         {
             writer.Write(entry.Seq);
+            bool sparse = entry.Pixels.Length < width * height;
+            writer.Write(sparse ? entry.Pixels.Length : 0);
+            if (sparse)
+            {
+                foreach (int value in entry.Pixels) writer.Write(value);
+                continue;
+            }
             foreach (string row in ProjectFile.EncodeRows(entry.Pixels, width, height)) writer.Write(row);
         }
     }
 
-    private static List<(int[], long)>? ReadStack(BinaryReader reader, int max, int width, int height)
+    private static List<(int[], long)>? ReadStack(BinaryReader reader, int max, int width, int height, bool supportsDelta)
     {
         int count = reader.ReadInt32();
         if (count < 0 || count > max) return null;
@@ -131,6 +138,21 @@ internal static class UndoJournal
         for (int i = 0; i < count; i++)
         {
             long seq = reader.ReadInt64();
+            int length = supportsDelta ? reader.ReadInt32() : 0;
+            if (length < 0 || length >= width * height || length % 2 != 0) return null;
+            if (length > 0)
+            {
+                var patch = new int[length];
+                for (int p = 0; p < length; p += 2)
+                {
+                    int index = reader.ReadInt32();
+                    if ((uint)index >= width * height || (p != 0 && index <= patch[p - 2])) return null;
+                    patch[p] = index;
+                    patch[p + 1] = reader.ReadInt32();
+                }
+                entries.Add((patch, seq));
+                continue;
+            }
             var rows = new string[height];
             for (int y = 0; y < height; y++) rows[y] = reader.ReadString();
             var pixels = DecodeRows(rows, width, height);

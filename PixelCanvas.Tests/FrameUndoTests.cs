@@ -157,9 +157,11 @@ public class FrameUndoTests
 
             Undo(form);
             Assert.Equal(1, FrameCount(form));
+            Assert.Equal(8, form.Session.Document.Fps);
 
             Redo(form);
             Assert.Equal(3, FrameCount(form));
+            Assert.Equal(12, form.Session.Document.Fps);
         });
     }
 

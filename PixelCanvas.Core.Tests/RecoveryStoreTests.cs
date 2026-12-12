@@ -5,6 +5,33 @@ namespace PixelCanvas.Tests;
 public sealed class RecoveryStoreTests
 {
     [Fact]
+    public async Task SlicedCaptureAbandonsStaleCopies()
+    {
+        var layer = new Layer("test", new PixelGrid(512, 512));
+        var frame = new AnimationFrame([layer]);
+        Assert.Null(await RecoveryStore.CaptureAsync([frame], ["123456"], 0, 8, () => false));
+        var result = await RecoveryStore.CaptureAsync([frame], ["123456"], 0, 8, () => true);
+        layer.Grid.Set(0, 0, -1);
+        Assert.Equal(0, result!.Frames[0].Layers[0].Grid.Get(0, 0));
+    }
+
+    [Fact]
+    public void FailedJournalPublishPreservesProjectAndReportsDegradation()
+    {
+        using var dir = new TempDir();
+        string path = dir.File("backup.pxproj");
+        Directory.CreateDirectory(dir.File("backup.undo"));
+        var store = new RecoveryStore();
+        var frame = new AnimationFrame([new Layer("Layer", new PixelGrid(4, 4))]);
+        var snapshot = RecoveryStore.Capture([frame], ["FF0000"], 0, 8);
+        Assert.True(store.Write(path, snapshot, store.Epoch));
+        Assert.True(store.JournalUnavailable);
+        Assert.NotNull(ProjectFile.TryLoad(path, out _));
+        Assert.True(store.Write(dir.File("retry.pxproj"), snapshot, store.Epoch));
+        Assert.False(store.JournalUnavailable);
+    }
+
+    [Fact]
     public void SnapshotIsIsolatedAndJournalRequiresMatchingGeneration()
     {
         using var dir = new TempDir();
