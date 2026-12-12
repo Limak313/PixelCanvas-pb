@@ -101,12 +101,15 @@ internal sealed class CanvasPreviewControl : Control
 
     internal string GetScaleBadge(Size sourceSize) => ComputeDrawRect(sourceSize, ClientRectangle, FitMode).ScaleBadge;
 
+    // 借用当前合成图，所有权仍属于主画布或侧栏预览。
+    internal Bitmap? CurrentBitmap => _useCachedFrame ? _cachedFrameBitmap : _liveSourceProvider?.Invoke();
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.Clear(PixelTheme.InputBg);
 
-        Bitmap? source = _useCachedFrame ? _cachedFrameBitmap : _liveSourceProvider?.Invoke();
+        Bitmap? source = CurrentBitmap;
         if (source is not null)
         {
             var (dest, _) = ComputeDrawRect(source.Size, ClientRectangle, FitMode);
@@ -118,7 +121,7 @@ internal sealed class CanvasPreviewControl : Control
                 g.DrawImage(source, dest, new Rectangle(0, 0, source.Width, source.Height), GraphicsUnit.Pixel);
                 g.PixelOffsetMode = PixelOffsetMode.None;
                 using var imgBorder = new Pen(PixelTheme.ControlBorder);
-                g.DrawRectangle(imgBorder, dest.X, dest.Y, dest.Width - 1, dest.Height - 1);
+                g.DrawRectangle(imgBorder, dest.X - 1, dest.Y - 1, dest.Width + 1, dest.Height + 1);
             }
         }
 

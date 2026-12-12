@@ -15,6 +15,7 @@ public sealed partial class MainForm
     private Button _playButton = null!;
     private Control _animationBar = null!;
     private CanvasPreviewControl? _previewControl;
+    private PreviewWindow? _previewWindow;
     private Label? _previewInfoLabel;
     private Button? _previewModeButton;
     private Button? _previewPlayButton;
@@ -444,9 +445,29 @@ public sealed partial class MainForm
     private bool PreviewUsesOtherFrame => _previewPlaying && !_playing && _previewFrameIndex >= 0 &&
         _previewFrameIndex < _frames.Count && _previewFrameIndex != _activeFrame;
 
+    private void ShowPreviewWindow()
+    {
+        if (_previewWindow is { IsDisposed: false } existing)
+        {
+            if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        var source = _previewControl!;
+        var window = new PreviewWindow(() => source.CurrentBitmap, TogglePreviewPlayback) { Icon = Icon };
+        _previewWindow = window;
+        window.Disposed += (_, _) => _previewWindow = null;
+        window.ApplyLocalization(Font);
+        RefreshLivePreview();
+        window.Show(this);
+    }
+
     private void RefreshLivePreviewPixels()
     {
-        if (!PreviewUsesOtherFrame) _previewControl?.Invalidate();
+        if (PreviewUsesOtherFrame) return;
+        _previewControl?.Invalidate();
+        _previewWindow?.RefreshPixels();
     }
 
     internal void RefreshLivePreview()
@@ -459,6 +480,11 @@ public sealed partial class MainForm
             _previewPlayClock.Reset();
         }
 
+        if (_previewPlaying && _previewFrameIndex >= _frames.Count)
+        {
+            _previewFrameIndex = _activeFrame;
+            RestartPreviewClock();
+        }
         if (PreviewUsesOtherFrame)
             _previewControl.ShowFrame(_frames[_previewFrameIndex], ActiveGrid.Width, ActiveGrid.Height);
         else
@@ -474,6 +500,8 @@ public sealed partial class MainForm
         if (_previewModeButton is PixelButton modeBtn) modeBtn.Active = _previewControl.FitMode;
 
         _previewPlayButton.Enabled = _frames.Count > 1 && !_playing;
+        _previewWindow?.Sync(new Size(ActiveGrid.Width, ActiveGrid.Height),
+            _previewPlaying ? _previewFrameIndex : _activeFrame, _frames.Count, _previewPlaying, _playing);
         _previewPlayButton.Text = _previewPlaying ? "■" : "▶";
         if (_previewPlayButton is PixelButton playBtn)
             playBtn.Tone = _previewPlaying ? PixelButtonTone.Danger : PixelButtonTone.Success;

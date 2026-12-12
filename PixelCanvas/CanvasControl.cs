@@ -280,33 +280,62 @@ public sealed class CanvasControl : Control
         CompositeUpdated?.Invoke();
     }
 
-    private void RefreshBitmapRegion(Rectangle region)
+    private void RefreshBitmapRegion(Rectangle region, int[]? previous = null)
     {
         region = Rectangle.Intersect(region, new Rectangle(0, 0, _grid.Width, _grid.Height));
         if (region.IsEmpty) return;
-        BitmapData data = _bitmap.LockBits(region, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        var mode = previous is null ? ImageLockMode.WriteOnly : ImageLockMode.ReadWrite;
+        BitmapData data = _bitmap.LockBits(region, mode, PixelFormat.Format32bppArgb);
         try
         {
             for (int y = 0; y < region.Height; y++)
             {
                 int offset = (region.Y + y) * _grid.Width + region.X;
-                if (Layers is null) Array.Copy(_grid.RawPixels, offset, _compositeRow, 0, region.Width);
-                else
+                var row = IntPtr.Add(data.Scan0, y * data.Stride);
+                if (previous is null)
                 {
-                    Array.Clear(_compositeRow, 0, region.Width);
-                    foreach (var layer in Layers)
-                    {
-                        if (!layer.Visible) continue;
-                        var source = layer.Grid.RawPixels;
-                        for (int x = 0; x < region.Width; x++)
-                            if (source[offset + x] != Argb.Transparent) _compositeRow[x] = Argb.Over(source[offset + x], _compositeRow[x]);
-                    }
+                    WriteCompositeRun(offset, region.Width, row);
+                    continue;
                 }
-                Marshal.Copy(_compositeRow, 0, IntPtr.Add(data.Scan0, y * data.Stride), region.Width);
+                // 拖动时大部分内部像素不变。跳过相同块，合并相邻变化块后再做图层混合。
+                const int block = 32;
+                var oldRow = previous.AsSpan(offset, region.Width);
+                var newRow = _grid.RawPixels.AsSpan(offset, region.Width);
+                int x = 0;
+                while (x < region.Width)
+                {
+                    x += oldRow[x..].CommonPrefixLength(newRow[x..]);
+                    if (x == region.Width) break;
+                    int start = x;
+                    do { x += Math.Min(block, region.Width - x); }
+                    while (x < region.Width && !oldRow.Slice(x, Math.Min(block, region.Width - x))
+                        .SequenceEqual(newRow.Slice(x, Math.Min(block, region.Width - x))));
+                    WriteCompositeRun(offset + start, x - start, IntPtr.Add(row, start * sizeof(int)));
+                }
             }
         }
         finally { _bitmap.UnlockBits(data); }
         CompositeUpdated?.Invoke();
+    }
+
+    private void WriteCompositeRun(int offset, int width, IntPtr target)
+    {
+        if (Layers is null)
+        {
+            Marshal.Copy(_grid.RawPixels, offset, target, width);
+            return;
+        }
+        Array.Clear(_compositeRow, 0, width);
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            var layer = Layers[i];
+            if (!layer.Visible) continue;
+            var source = layer.Grid.RawPixels;
+            for (int x = 0; x < width; x++)
+                if (source[offset + x] != Argb.Transparent)
+                    _compositeRow[x] = Argb.Over(source[offset + x], _compositeRow[x]);
+        }
+        Marshal.Copy(_compositeRow, 0, target, width);
     }
 
     /// <summary>棋盘格纹理画刷（透明格指示，浅灰/白相间；按格子显示尺寸缓存）。</summary>
@@ -771,11 +800,17 @@ public sealed class CanvasControl : Control
         _lastPreviewCell = end;
         _lastPreviewConstrained = constrained;
         if (_strokeTool == ToolKind.Gradient) _lastGradientPreviewAt = Environment.TickCount64;
+        // 全量合成的临时数组在增量刷新期间空闲，借用它保存上一次预览。
+        bool incremental = ShapeFilled && _strokeTool is ToolKind.Rectangle or ToolKind.Ellipse;
+        if (incremental) _grid.RawPixels.CopyTo(_compositePixels, 0);
         _grid.Restore(_strokeBefore);
         _strokeChanged = _strokeTool == ToolKind.Gradient
             ? PaintOps.GradientFill(_grid, _shapeStart.X, _shapeStart.Y, end.X, end.Y, CurrentColor, GradientEndColor, MirrorH, MirrorV)
             : PaintOps.DrawShape(_grid, _strokeTool, _shapeStart.X, _shapeStart.Y, end.X, end.Y, BrushSize, CurrentColor, MirrorH, MirrorV, ShapeFilled);
-        RefreshBitmapFull();
+        if (incremental)
+            RefreshBitmapRegion(new Rectangle(0, 0, _grid.Width, _grid.Height), _compositePixels);
+        else
+            RefreshBitmapFull();
         Invalidate();
     }
 

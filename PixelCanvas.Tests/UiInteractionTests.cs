@@ -32,6 +32,86 @@ public sealed class UiInteractionTests
 
     [Fact]
     [Trait("Category", "UiHost")]
+    public void WorkspaceHintDismissesOnMovementAndCanvasEntry()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(16, 16);
+            var panel = UiTestSupport.Field<Panel>(form, "_canvasPanel");
+            var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
+            var tip = UiTestSupport.Field<ToolTip>(form, "_workspaceTip");
+            var shared = UiTestSupport.Field<ToolTip>(form, "_toolTip");
+            Assert.Equal(UiText.CanvasPanelToolTip, tip.GetToolTip(panel));
+            Assert.True(string.IsNullOrEmpty(shared.GetToolTip(panel)));
+
+            UiTestSupport.Invoke(panel, "OnMouseEnter", EventArgs.Empty);
+            Assert.True(tip.Active);
+            UiTestSupport.Invoke(tip, "OnPopup", new PopupEventArgs(panel, panel, false, new Size(100, 20)));
+            var origin = UiTestSupport.Field<Point?>(form, "_workspaceTipOrigin")!.Value;
+            Mouse(panel, "OnMouseMove", MouseButtons.None, origin.X, origin.Y);
+            Assert.True(tip.Active);
+            Mouse(panel, "OnMouseMove", MouseButtons.None, origin.X + 1, origin.Y);
+            Assert.False(tip.Active);
+
+            UiTestSupport.Invoke(panel, "OnMouseEnter", EventArgs.Empty);
+            UiTestSupport.Invoke(canvas, "OnMouseEnter", EventArgs.Empty);
+            Assert.False(tip.Active);
+            UiTestSupport.Invoke(panel, "OnMouseEnter", EventArgs.Empty);
+            UiTestSupport.Invoke(panel, "OnMouseLeave", EventArgs.Empty);
+            Assert.False(tip.Active);
+            UiTestSupport.Invoke(panel, "OnMouseEnter", EventArgs.Empty);
+            MouseDown(panel, 1, 1);
+            Assert.False(tip.Active);
+            UiTestSupport.Invoke(panel, "OnMouseEnter", EventArgs.Empty);
+            UiTestSupport.Invoke(canvas, "OnMouseWheel", new MouseEventArgs(MouseButtons.None, 0, 1, 1, 120));
+            Assert.False(tip.Active);
+            UiTestSupport.Invoke(panel, "OnMouseEnter", EventArgs.Empty);
+            UiTestSupport.Invoke(form, "OnDeactivate", EventArgs.Empty);
+            Assert.False(tip.Active);
+            Assert.True(shared.Active);
+        });
+    }
+
+    [Theory]
+    [Trait("Category", "UiHost")]
+    [InlineData(ToolKind.Rectangle)]
+    [InlineData(ToolKind.Ellipse)]
+    public void FilledPreviewMatchesFullCompositeAfterReversingDrag(ToolKind tool)
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            var grid = new PixelGrid(133, 71);
+            Layer[] layers = [new("base", new PixelGrid(133, 71)), new("active", grid),
+                new("hidden", new PixelGrid(133, 71), false), new("top", new PixelGrid(133, 71))];
+            Array.Fill(layers[0].Grid.RawPixels, Argb.FromRgb(0x223344));
+            Array.Fill(layers[2].Grid.RawPixels, Argb.FromRgb(0xFFFFFF));
+            Array.Fill(layers[3].Grid.RawPixels, 0x40446688);
+            grid.Set(12, 16, 0x55667788);
+            var original = grid.Snapshot();
+            using var canvas = new CanvasControl(grid) { Layers = layers, Tool = tool, ShapeFilled = true,
+                MirrorH = true, MirrorV = true, CurrentColor = 0x70998877 };
+            canvas.RefreshFromData();
+            int commits = 0;
+            canvas.StrokeCommitted += before => { Assert.Equal(original, before); commits++; };
+            MouseDown(canvas, 36, 24);
+            foreach (var (x, y) in new[] { (132, 70), (131, 69), (40, 26), (0, 0), (36, 24) })
+            {
+                MouseMove(canvas, x, y);
+                var expected = new PixelGrid(133, 71);
+                expected.Restore(original);
+                PaintOps.DrawShape(expected, tool, 36, 24, x, y, 1, canvas.CurrentColor, true, true, true);
+                Assert.Equal(expected.RawPixels, grid.RawPixels);
+                var flat = FrameComposite.Flatten(layers, 133, 71);
+                for (int i = 0; i < flat.Length; i++)
+                    Assert.Equal(flat[i], canvas.NativeBitmap.GetPixel(i % 133, i / 133).ToArgb());
+            }
+            MouseUp(canvas, 36, 24);
+            Assert.Equal(1, commits);
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
     public void Canvas_LeftClickPaintsAndCommitsStroke()
     {
         UiTestSupport.RunInSta(() =>

@@ -52,7 +52,7 @@ Compare the output of `Get-FileHash -Algorithm SHA256 <path>` with `SHA256SUMS.t
 - Work with up to 32 layers and 128 frames at 1–60 FPS, subject to a combined limit of 22 million layer pixels.
 - Press `F1` for shortcuts, `F2` for status or `F11` for immersive mode. Switch between English and Simplified Chinese in the bottom-right corner.
 
-![Pixel grid detail](docs/images/grid-detail.png)
+![Moonlit Express in PixelCanvas with the live preview, palette and timeline visible](docs/images/main-window-en.png)
 
 </details>
 

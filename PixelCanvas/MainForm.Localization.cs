@@ -135,6 +135,7 @@ public sealed partial class MainForm
             _previewTimer.Dispose();
             _brandIcon?.Dispose();
             _brandIcon = null;
+            _workspaceTip.Dispose();
             _toolTip.Dispose();
         }
         base.Dispose(disposing);

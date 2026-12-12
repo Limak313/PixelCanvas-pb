@@ -93,6 +93,59 @@ public static class PaintOps
             if (original[i] != grid.RawPixels[i]) { changed = true; break; }
         return changed;
     }
+    private static bool FillShape(PixelGrid grid, ToolKind tool, int x0, int y0, int x1, int y1,
+        int color, bool mirrorH, bool mirrorV)
+    {
+        int left = Math.Min(x0, x1), right = Math.Max(x0, x1);
+        int top = Math.Min(y0, y1), bottom = Math.Max(y0, y1);
+        bool ellipse = tool == ToolKind.Ellipse && left != right && top != bottom;
+        double cx = (left + (double)right) / 2, cy = (top + (double)bottom) / 2;
+        double a = cx - left + 0.35, b = cy - top + 0.35;
+        double invA2 = 1 / (a * a), invB2 = 1 / (b * b);
+        bool changed = false;
+
+        void FillRun(int y, int start, int end)
+        {
+            var run = grid.RawPixels.AsSpan(y * grid.Width + start, end - start + 1);
+            if (!changed && !run.ContainsAnyExcept(color)) return;
+            run.Fill(color);
+            changed = true;
+        }
+
+        for (int y = Math.Max(0, top); y <= Math.Min(bottom, grid.Height - 1); y++)
+        {
+            int start = left, end = right;
+            if (ellipse)
+            {
+                // 每行只有一个连续区间。用原判定式二分左边界，保持边缘像素一致。
+                double dy = y - cy, dyTerm = dy * dy * invB2;
+                int hi = (int)Math.Floor(cx);
+                while (start < hi)
+                {
+                    int mid = start + (hi - start) / 2;
+                    double dx = mid - cx;
+                    if (dx * dx * invA2 + dyTerm <= 1) hi = mid;
+                    else start = mid + 1;
+                }
+                double edge = start - cx;
+                if (edge * edge * invA2 + dyTerm > 1) continue;
+                end = right - (start - left);
+            }
+            start = Math.Max(0, start);
+            end = Math.Min(grid.Width - 1, end);
+            if (start > end) continue;
+            int mx = grid.Width - 1 - end, my = grid.Height - 1 - y;
+            FillRun(y, start, end);
+            if (mirrorH && mx != start) FillRun(y, mx, grid.Width - 1 - start);
+            if (mirrorV && my != y)
+            {
+                FillRun(my, start, end);
+                if (mirrorH && mx != start) FillRun(my, mx, grid.Width - 1 - start);
+            }
+        }
+        return changed;
+    }
+
     /// <summary>绘制线段、空心或实心形状，端点包含在内。</summary>
     public static bool DrawShape(PixelGrid grid, ToolKind tool, int x0, int y0, int x1, int y1,
         int size, int color, bool mirrorH, bool mirrorV, bool filled = false)
@@ -113,54 +166,18 @@ public static class PaintOps
             }
         }
 
+        if (filled && tool is ToolKind.Rectangle or ToolKind.Ellipse)
+            return FillShape(grid, tool, x0, y0, x1, y1, color, mirrorH, mirrorV);
+
         if (tool == ToolKind.Line) Line(x0, y0, x1, y1);
         else if (tool == ToolKind.Rectangle)
         {
-            if (filled)
-            {
-                int left = Math.Min(x0, x1), right = Math.Max(x0, x1);
-                int top = Math.Min(y0, y1), bottom = Math.Max(y0, y1);
-                for (int y = top; y <= bottom; y++)
-                    for (int x = left; x <= right; x++)
-                        changed |= ApplyBrush(grid, x, y, 1, color, mirrorH, mirrorV);
-            }
-            else
-            {
-                Line(x0, y0, x1, y0); Line(x1, y0, x1, y1);
-                Line(x1, y1, x0, y1); Line(x0, y1, x0, y0);
-            }
+            Line(x0, y0, x1, y0); Line(x1, y0, x1, y1);
+            Line(x1, y1, x0, y1); Line(x0, y1, x0, y0);
         }
         else if (tool == ToolKind.Ellipse)
         {
-            if (filled)
-            {
-                int left = Math.Min(x0, x1), right = Math.Max(x0, x1);
-                int top = Math.Min(y0, y1), bottom = Math.Max(y0, y1);
-                if (left == right || top == bottom)
-                {
-                    for (int y = top; y <= bottom; y++)
-                        for (int x = left; x <= right; x++)
-                            changed |= ApplyBrush(grid, x, y, 1, color, mirrorH, mirrorV);
-                }
-                else
-                {
-                    double cx = (left + right) / 2.0, cy = (top + bottom) / 2.0;
-                    double a = (right - left) / 2.0 + 0.35, b = (bottom - top) / 2.0 + 0.35;
-                    double invA2 = 1.0 / (a * a), invB2 = 1.0 / (b * b);
-                    for (int y = top; y <= bottom; y++)
-                    {
-                        double dy = y - cy;
-                        double dyTerm = dy * dy * invB2;
-                        for (int x = left; x <= right; x++)
-                        {
-                            double dx = x - cx;
-                            if (dx * dx * invA2 + dyTerm <= 1.0)
-                                changed |= ApplyBrush(grid, x, y, 1, color, mirrorH, mirrorV);
-                        }
-                    }
-                }
-            }
-            else if (x0 == x1 || y0 == y1) Line(x0, y0, x1, y1);
+            if (x0 == x1 || y0 == y1) Line(x0, y0, x1, y1);
             else
             {
                 double cx = (x0 + x1) / 2.0, cy = (y0 + y1) / 2.0;

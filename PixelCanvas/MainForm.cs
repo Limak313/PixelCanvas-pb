@@ -35,6 +35,8 @@ public sealed partial class MainForm : Form
     private readonly string? _initialProjectPath;
     private readonly string? _preferencesRoot;
     private readonly ToolTip _toolTip = new();
+    private readonly ToolTip _workspaceTip = new() { Active = false, UseFading = false, UseAnimation = false };
+    private Point? _workspaceTipOrigin;
     private readonly Dictionary<ToolKind, Button> _toolButtons = new();
     private FlowLayoutPanel _paletteFlow = null!;
     private readonly NumericUpDown _alphaInput = new() { Maximum = 255, Value = 255, Left = 105, Top = 220, Width = 79 };
@@ -150,7 +152,23 @@ public sealed partial class MainForm : Form
         };
         _canvas.MouseLeave += (_, _) => { if (_statusHint is not null && !_alphaNoticeTimer.Enabled) _statusHint.Text = UiText.StatusHintDefault; };
         _canvas.ImageAlphaQuantized += ShowAlphaNotice;
-        RegisterLocalizer(() => _toolTip.SetToolTip(_canvasPanel, UiText.CanvasPanelToolTip));
+        // 空白区与绘图区是父子控件。跨入子控件时主动撤下提示，避免覆盖绘图。
+        RegisterLocalizer(() => _workspaceTip.SetToolTip(_canvasPanel, UiText.CanvasPanelToolTip));
+        _canvasPanel.MouseEnter += (_, _) => _workspaceTip.Active = true;
+        _workspaceTip.Popup += (_, _) => _workspaceTipOrigin = _canvasPanel.PointToClient(MousePosition);
+        _canvasPanel.MouseMove += (_, e) =>
+        {
+            if (e.Button != MouseButtons.None || (_workspaceTipOrigin is { } origin && origin != e.Location))
+                DismissWorkspaceTip();
+        };
+        _canvasPanel.MouseLeave += DismissWorkspaceTip;
+        _canvasPanel.MouseDown += DismissWorkspaceTip;
+        _canvasPanel.MouseWheel += DismissWorkspaceTip;
+        _canvasPanel.Scroll += DismissWorkspaceTip;
+        _canvas.MouseEnter += DismissWorkspaceTip;
+        _canvas.MouseDown += DismissWorkspaceTip;
+        _canvas.MouseWheel += DismissWorkspaceTip;
+        Deactivate += DismissWorkspaceTip;
         _canvas.ColorPicked += SetCurrentColor;   // 统一入口：画布 / 调色板 / 预览同步
         _canvas.PixelsChanged += () => SetDirty();
         _canvas.SelectionChanged += () => { UpdateSelectionButtons(); UpdateStatus(); };
@@ -509,6 +527,12 @@ public sealed partial class MainForm : Form
         Math.Max(1, _canvasPanel.ClientSize.Width - 2),
         Math.Max(1, _canvasPanel.ClientSize.Height - 2));
 
+    private void DismissWorkspaceTip(object? sender = null, EventArgs? e = null)
+    {
+        _workspaceTipOrigin = null;
+        _workspaceTip.Active = false;
+    }
+
     private void CanvasMouseWheel(object? sender, MouseEventArgs e)
     {
         if (e is HandledMouseEventArgs handled) handled.Handled = true;
@@ -792,6 +816,10 @@ public sealed partial class MainForm : Form
         var previewGroup = new PixelGroupBox { AccentColor = PixelTheme.AccentBright, Width = 192, Height = 166, Margin = new Padding(0, 0, 0, 8) };
         _previewControl = new CanvasPreviewControl { Left = 8, Top = 22, Width = 176, Height = 104 };
         _previewControl.SetLiveSource(() => _canvas.NativeBitmap);
+        var popOut = MakeButton("", 115, 2, 72);
+        popOut.Height = 20;
+        popOut.Click += (_, _) => ShowPreviewWindow();
+        _previewControl.DoubleClick += (_, _) => ShowPreviewWindow();
         _previewInfoLabel = new Label { Left = 8, Top = 137, Width = 86, Height = 18, AutoEllipsis = true, ForeColor = PixelTheme.TextMuted };
         _previewModeButton = MakeButton("", 98, 132, 46);
         _previewModeButton.Height = 24;
@@ -799,7 +827,7 @@ public sealed partial class MainForm : Form
         _previewPlayButton = MakeButton("▶", 148, 132, 36, PixelButtonTone.Success);
         _previewPlayButton.Height = 24;
         _previewPlayButton.Click += (_, _) => TogglePreviewPlayback();
-        previewGroup.Controls.AddRange(new Control[] { _previewControl, _previewInfoLabel, _previewModeButton, _previewPlayButton });
+        previewGroup.Controls.AddRange(new Control[] { popOut, _previewControl, _previewInfoLabel, _previewModeButton, _previewPlayButton });
         flow.Controls.Add(previewGroup);
 
         // 调色板
@@ -908,6 +936,10 @@ public sealed partial class MainForm : Form
         RegisterLocalizer(() =>
         {
             previewGroup.Text = UiText.GroupPreview;
+            popOut.Text = UiText.PopOutPreview;
+            _toolTip.SetToolTip(popOut, UiText.PopOutPreviewTip);
+            _toolTip.SetToolTip(_previewControl, UiText.PopOutPreviewTip);
+            _previewWindow?.ApplyLocalization(Font);
             _previewControl.AccessibleName = UiText.PreviewCanvasAccessible;
             _toolTip.SetToolTip(_previewModeButton, UiText.PreviewModeTip);
             _toolTip.SetToolTip(_previewPlayButton, UiText.PreviewPlayTip);

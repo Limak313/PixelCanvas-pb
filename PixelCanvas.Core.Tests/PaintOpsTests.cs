@@ -6,6 +6,48 @@ namespace PixelCanvas.Tests;
 
 public class PaintOpsTests
 {
+    [Theory]
+    [InlineData(ToolKind.Rectangle)]
+    [InlineData(ToolKind.Ellipse)]
+    public void FilledRunsMatchPerPixelCoverage(ToolKind tool)
+    {
+        var random = new Random(171);
+        const int color = 0x60446688;
+        for (int test = 0; test < 400; test++)
+        {
+            var actual = new PixelGrid(37, 29);
+            var expected = new PixelGrid(37, 29);
+            int x0 = random.Next(-5, 42), y0 = random.Next(-5, 34);
+            int x1 = random.Next(-5, 42), y1 = random.Next(-5, 34);
+            bool h = (test & 1) != 0, v = (test & 2) != 0;
+            double cx = (x0 + x1) / 2.0, cy = (y0 + y1) / 2.0;
+            double a = Math.Abs(x1 - x0) / 2.0 + 0.35, b = Math.Abs(y1 - y0) / 2.0 + 0.35;
+            bool changed = false;
+            for (int y = Math.Min(y0, y1); y <= Math.Max(y0, y1); y++)
+            for (int x = Math.Min(x0, x1); x <= Math.Max(x0, x1); x++)
+            {
+                double dx = x - cx, dy = y - cy;
+                if (tool == ToolKind.Ellipse && x0 != x1 && y0 != y1 &&
+                    dx * dx * (1 / (a * a)) + dy * dy * (1 / (b * b)) > 1) continue;
+                changed |= PaintOps.ApplyBrush(expected, x, y, 1, color, h, v);
+            }
+            Assert.Equal(changed, PaintOps.DrawShape(actual, tool, x0, y0, x1, y1, 32, color, h, v, true));
+            Assert.Equal(expected.RawPixels, actual.RawPixels);
+            Assert.False(PaintOps.DrawShape(actual, tool, x1, y1, x0, y0, 1, color, h, v, true));
+        }
+    }
+
+    [Fact]
+    public void LargeFilledShapesAvoidPerPixelAllocations()
+    {
+        var grid = new PixelGrid(1024, 1024);
+        PaintOps.DrawShape(grid, ToolKind.Ellipse, 0, 0, 4, 4, 1, 0, true, true, true);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        PaintOps.DrawShape(grid, ToolKind.Rectangle, 0, 0, 1023, 1023, 1, 0x70123456, false, false, true);
+        PaintOps.DrawShape(grid, ToolKind.Ellipse, 0, 0, 990, 980, 1, 0, true, true, true);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 4096);
+    }
+
     [Fact]
     public void MirrorPoints_DualAxis_ProducesFourSymmetricPoints()
     {

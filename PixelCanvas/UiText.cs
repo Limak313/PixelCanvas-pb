@@ -230,6 +230,8 @@ internal static class UiText
 
     // ---------- 右侧栏：颜色 / 图层 / 导出 / 参考图 ----------
     internal static string GroupPreview => T("实时预览", "Live Preview");
+    internal static string PopOutPreview => T("独立窗口", "Pop out");
+    internal static string PopOutPreviewTip => T("打开独立预览窗口，也可以双击预览图。", "Open a separate preview window, or double-click the preview.");
     internal static string PreviewModeOneToOne => "1:1";
     internal static string PreviewModeFit => T("适应", "Fit");
     internal static string PreviewModeTip => T("在 1:1 像素原尺寸与适应预览框之间切换。", "Toggle between 1:1 pixel scale and fit-to-box preview.");
