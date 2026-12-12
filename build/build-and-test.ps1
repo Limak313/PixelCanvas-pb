@@ -1,7 +1,7 @@
 # Build PixelCanvas in Release mode and run the full headless test suite (Core + Windows).
 # Pass -Ui to also run the InteractiveUI tests (requires an active interactive desktop session).
 # Pass -Coverage to collect Cobertura coverage and generate an HTML report when reportgenerator is installed.
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-and-test.ps1 [-Ui] [-Coverage]
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File .\build\build-and-test.ps1 [-Ui] [-Coverage]
 param(
     [switch]$Ui,
     [switch]$Coverage
@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $solution = Join-Path $root 'PixelCanvas.slnx'
-$uiTestProj = Join-Path $root 'PixelCanvas.Tests\PixelCanvas.Tests.csproj'
+$uiTestProj = Join-Path $root 'tests\PixelCanvas.Tests\PixelCanvas.Tests.csproj'
 $coverageDir = Join-Path $root 'coverage'
 
 Write-Host '==> Restore & Release build (PixelCanvas.slnx)' -ForegroundColor Cyan

@@ -9,7 +9,7 @@ param(
     [switch]$RequireSignature
 )
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path -Parent $PSScriptRoot
+$projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $version = [string]([xml](Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props'))).Project.PropertyGroup.Version
 if ([string]::IsNullOrWhiteSpace($SetupPath)) { $SetupPath = Join-Path $projectRoot "PixelCanvas-$version-$Rid-setup.exe" }
 $SetupPath = (Resolve-Path -LiteralPath $SetupPath).Path

@@ -29,8 +29,8 @@ function Resolve-PackageBase([string]$mode) {
     }
 }
 
-$appProject = Join-Path $projectRoot 'PixelCanvas\PixelCanvas.csproj'
-$serverProject = Join-Path $projectRoot 'PixelCanvas.Mcp\PixelCanvas.Mcp.csproj'
+$appProject = Join-Path $projectRoot 'src\PixelCanvas\PixelCanvas.csproj'
+$serverProject = Join-Path $projectRoot 'src\PixelCanvas.Mcp\PixelCanvas.Mcp.csproj'
 $appFiles = @('PixelCanvas.exe', 'PixelCanvas.dll', 'PixelCanvas.deps.json', 'PixelCanvas.runtimeconfig.json', 'PixelCanvas.Core.dll')
 $serverFiles = @('PixelCanvas.Mcp.exe', 'PixelCanvas.Mcp.dll', 'PixelCanvas.Mcp.deps.json', 'PixelCanvas.Mcp.runtimeconfig.json', 'PixelCanvas.Core.dll', 'PixelCanvas.exe', 'PixelCanvas.dll', 'PixelCanvas.deps.json', 'PixelCanvas.runtimeconfig.json')
 
@@ -40,7 +40,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 function New-PluginPackage {
     $pluginBuildRoot = Join-Path $projectRoot '.plugin-build'
     $pluginStageRoot = Join-Path $projectRoot '.plugin-stage'
-    $templateRoot = Join-Path $projectRoot 'pixelcanvas-plugin'
+    $templateRoot = Join-Path $PSScriptRoot 'plugin'
     $templatePlugin = Join-Path $templateRoot 'plugins\pixelcanvas-desktop'
     if (-not (Test-Path -LiteralPath $templatePlugin)) {
         throw "Plugin template directory not found: $templatePlugin"
@@ -100,7 +100,7 @@ function New-PluginPackage {
     foreach ($name in $appFiles) {
         Copy-Item -LiteralPath (Join-Path $pluginBuildRoot "bin\PixelCanvas\release\$name") -Destination $pluginApp -Force
     }
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'PixelCanvas\Assets\pixelcanvas.ico') -Destination $pluginApp -Force
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'src\PixelCanvas\Assets\pixelcanvas.ico') -Destination $pluginApp -Force
     foreach ($name in $serverFiles) {
         $src = Join-Path $pluginBuildRoot "bin\PixelCanvas.Mcp\release\$name"
         if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $pluginServer -Force }
@@ -140,12 +140,12 @@ function New-SlimPackage([string]$base) {
 
     New-Item -ItemType Directory -Path (Join-Path $packageRoot 'app'), (Join-Path $packageRoot 'server') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $appDir 'PixelCanvas.exe') -Destination (Join-Path $packageRoot 'app')
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'PixelCanvas\Assets\pixelcanvas.ico') -Destination (Join-Path $packageRoot 'app')
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'src\PixelCanvas\Assets\pixelcanvas.ico') -Destination (Join-Path $packageRoot 'app')
     Copy-Item -LiteralPath (Join-Path $serverDir 'PixelCanvas.Mcp.exe') -Destination (Join-Path $packageRoot 'server')
     Copy-Item -LiteralPath (Join-Path $appDir 'PixelCanvas.exe') -Destination (Join-Path $packageRoot 'server')
-    Copy-Item -Path (Join-Path $projectRoot 'deploy\*') -Destination $packageRoot -Recurse
+    Copy-Item -Path (Join-Path $PSScriptRoot 'deploy\*') -Destination $packageRoot -Recurse
     Move-Item -LiteralPath (Join-Path $packageRoot 'README.md') -Destination (Join-Path $packageRoot 'DEPLOYMENT-README.md')
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md'), (Join-Path $projectRoot 'MCP.md') -Destination $packageRoot
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md'), (Join-Path $projectRoot 'docs\MCP.md') -Destination $packageRoot
 
     [System.IO.Compression.ZipFile]::CreateFromDirectory($packageRoot, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
     Write-Host "Generated Slim package: $zipPath"
@@ -169,7 +169,7 @@ function New-BundlePackage([string]$base) {
 
     New-Item -ItemType Directory -Path (Join-Path $packageRoot 'app'), (Join-Path $packageRoot 'server'), (Join-Path $packageRoot 'runtime') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $appOut 'PixelCanvas.exe') -Destination (Join-Path $packageRoot 'app')
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'PixelCanvas\Assets\pixelcanvas.ico') -Destination (Join-Path $packageRoot 'app') -Force
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'src\PixelCanvas\Assets\pixelcanvas.ico') -Destination (Join-Path $packageRoot 'app') -Force
     Copy-Item -LiteralPath (Join-Path $serverOut 'PixelCanvas.Mcp.exe') -Destination (Join-Path $packageRoot 'server')
     $dotnetRoot = Split-Path -Parent (Get-Command dotnet.exe -ErrorAction Stop).Source
     foreach ($name in @('LICENSE.txt', 'ThirdPartyNotices.txt')) {
@@ -178,9 +178,9 @@ function New-BundlePackage([string]$base) {
             Copy-Item -LiteralPath $licenseFile -Destination (Join-Path $packageRoot 'runtime')
         }
     }
-    Copy-Item -Path (Join-Path $projectRoot 'deploy\*') -Destination $packageRoot -Recurse
+    Copy-Item -Path (Join-Path $PSScriptRoot 'deploy\*') -Destination $packageRoot -Recurse
     Move-Item -LiteralPath (Join-Path $packageRoot 'README.md') -Destination (Join-Path $packageRoot 'DEPLOYMENT-README.md')
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md'), (Join-Path $projectRoot 'MCP.md') -Destination $packageRoot
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md'), (Join-Path $projectRoot 'docs\MCP.md') -Destination $packageRoot
 
     [System.IO.Compression.ZipFile]::CreateFromDirectory($packageRoot, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
     Write-Host "Generated Bundle package: $zipPath ($Rid)"

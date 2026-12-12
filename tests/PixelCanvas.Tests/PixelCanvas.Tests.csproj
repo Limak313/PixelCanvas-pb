@@ -24,8 +24,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../PixelCanvas/PixelCanvas.csproj" />
-    <ProjectReference Include="../PixelCanvas.Mcp/PixelCanvas.Mcp.csproj" />
+    <ProjectReference Include="../../src/PixelCanvas/PixelCanvas.csproj" />
+    <ProjectReference Include="../../src/PixelCanvas.Mcp/PixelCanvas.Mcp.csproj" />
   </ItemGroup>
 
 </Project>

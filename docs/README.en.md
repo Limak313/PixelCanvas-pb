@@ -1,10 +1,10 @@
 # PixelCanvas
 
-[简体中文](README.md) | [English](README.en.md)
+[简体中文](../README.md) | [English](README.en.md)
 
 [![CI](https://github.com/Limak313/PixelCanvas-pb/actions/workflows/ci.yml/badge.svg)](https://github.com/Limak313/PixelCanvas-pb/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Limak313/PixelCanvas-pb)](https://github.com/Limak313/PixelCanvas-pb/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](../LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 **Draw pixel art, animate it frame by frame and export game-ready sprites on Windows.**
@@ -12,11 +12,11 @@
 [Download for Windows](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [Explore the animation](#moonlit-express) · [Choose an export](#choose-an-export) · [MCP tools](MCP.md) · [Build from source](#build-from-source)
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="448" alt="A red train crosses a moonlit bay as shooting stars streak past and cherry petals drift over the water">
+  <img src="images/demo.gif" width="448" alt="A red train crosses a moonlit bay as shooting stars streak past and cherry petals drift over the water">
   <br>
   <strong>Moonlit Express</strong> · 96 frames · 7 layers · 7.68 s
   <br>
-  <a href="docs/examples/moon-train.pxproj?raw=true">Download the editable PixelCanvas project</a> · <a href="docs/images/main-window-en.png">View the editor</a>
+  <a href="examples/moon-train.pxproj?raw=true">Download the editable PixelCanvas project</a> · <a href="images/main-window-en.png">View the editor</a>
 </p>
 
 > This guide covers `main`. The [v1.2.0 release](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.2.0) predates the latest changes. Build from source for full 8-bit alpha, both GIF transparency modes and the updated recovery workflow.
@@ -30,13 +30,13 @@ Open **Assets** on the [latest release](https://github.com/Limak313/PixelCanvas-
 | Desktop installer | `PixelCanvas-…-setup.exe` | Includes the runtime and installs for the current user without admin rights |
 | Portable editor and MCP server | `PixelCanvas-Agent-….zip` | Extract and run `launch-canvas.cmd` |
 | Slim portable editor | `PixelCanvas-…-slim.zip` | Requires the matching [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) |
-| Local agent plugin | `pixelcanvas-plugin-….zip` | Windows x64, see the [plugin directory](pixelcanvas-plugin/) |
+| Local agent plugin | `pixelcanvas-plugin-….zip` | Windows x64, see the [plugin directory](../build/plugin/) |
 
 Compare the output of `Get-FileHash -Algorithm SHA256 <path>` with `SHA256SUMS.txt` on the release page. Save your work and close the editor before upgrading.
 
 ## Moonlit Express
 
-[Download the project](docs/examples/moon-train.pxproj?raw=true) and open it in a build from `main`. Press **Play**, then pause and step through the timeline. The scene is **224 × 128 pixels**. Each frame lasts **80 ms**.
+[Download the project](examples/moon-train.pxproj?raw=true) and open it in a build from `main`. Press **Play**, then pause and step through the timeline. The scene is **224 × 128 pixels**. Each frame lasts **80 ms**.
 
 1. **Follow the train.** Compare frames 1 and 2. The train moves four pixels to the right while the bridge stays fixed. Compare frame 96 with frame 1 to see the same step across the loop.
 2. **Find the reflections.** On frame 1, hide `Train`. The warm streaks below the windows remain on `Sea`. Toggle the bridge to see how the arches frame the water.
@@ -52,7 +52,7 @@ Compare the output of `Get-FileHash -Algorithm SHA256 <path>` with `SHA256SUMS.t
 - Work with up to 32 layers and 128 frames at 1–60 FPS, subject to a combined limit of 22 million layer pixels.
 - Press `F1` for shortcuts, `F2` for status or `F11` for immersive mode. Switch between English and Simplified Chinese in the bottom-right corner.
 
-![Moonlit Express in PixelCanvas with the live preview, palette and timeline visible](docs/images/main-window-en.png)
+![Moonlit Express in PixelCanvas with the live preview, palette and timeline visible](images/main-window-en.png)
 
 </details>
 
@@ -87,7 +87,7 @@ On Windows the local stdio server connects to live canvases through current-user
 Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). From the repository root on Windows, run
 
 ```powershell
-dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
+dotnet run --project src/PixelCanvas/PixelCanvas.csproj -c Release
 ```
 
 <details>
@@ -96,7 +96,7 @@ dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
 ### Windows (Full Solution)
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-and-test.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\build-and-test.ps1
 ```
 
 Or run step-by-step:
@@ -105,15 +105,15 @@ Or run step-by-step:
 dotnet format whitespace PixelCanvas.slnx --verify-no-changes
 dotnet build PixelCanvas.slnx -c Release -warnaserror
 dotnet test PixelCanvas.slnx -c Release --filter "Category!=InteractiveUI"
-dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
+dotnet run --project src/PixelCanvas/PixelCanvas.csproj -c Release
 ```
 
 ### Linux / macOS (Headless Core & MCP)
 
 ```bash
-dotnet build PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release -warnaserror
-dotnet test PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
-python3 .github/mcp-smoke.py PixelCanvas.Mcp/bin/Release/net10.0/PixelCanvas.Mcp.dll
+dotnet build tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release -warnaserror
+dotnet test tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
+python3 .github/mcp-smoke.py src/PixelCanvas.Mcp/bin/Release/net10.0/PixelCanvas.Mcp.dll
 ```
 
 ### Packaging and installer
@@ -122,22 +122,26 @@ Run the install and uninstall check in a test profile without an existing PixelC
 
 ```powershell
 # Build Slim package + Agent plugin zip
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-mcp.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\package-mcp.ps1
 
 # Build & verify Windows installer (requires Inno Setup 6)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Rid win-x64
-powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\verify-installer.ps1 -Rid win-x64
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\installer\build-installer.ps1 -Rid win-x64
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\installer\verify-installer.ps1 -Rid win-x64
 ```
 
 </details>
 
+## Repository layout
+
+[Source](../src/) · [Tests](../tests/) · [Build and packaging](../build/) · [Documentation](./) · [GitHub workflows](../.github/workflows/)
+
 ## Contributing & Security
 
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [SECURITY.md](SECURITY.md)
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- [CONTRIBUTING.md](../.github/CONTRIBUTING.md)
+- [SECURITY.md](../.github/SECURITY.md)
+- [CODE_OF_CONDUCT.md](../.github/CODE_OF_CONDUCT.md)
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](../LICENSE).
