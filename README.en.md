@@ -7,42 +7,86 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
 
-A native Windows desktop pixel-art editor built with C# WinForms on **.NET 10**, paired with a cross-platform `net10.0` core library and local **Model Context Protocol (MCP)** stdio server for AI-assisted pixel art and frame animation workflows.
+**Draw a pixel portrait on Windows, give it a blink, then export a looping GIF or a sprite sheet for your game.**
 
-> **Bilingual UI**: Both the Windows desktop UI and the Inno Setup installer support **English** and **Simplified Chinese** (defaulting to the OS UI language). Click `EN ▾` / `中文 ▾` in the bottom-right status bar to hot-switch languages without restarting, or set `PIXELCANVAS_LANG` (`auto`, `en`, `zh-CN`). The cross-platform Core/MCP packages can also be built and run on Linux and macOS.
+[Download for Windows](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [Animate a blink](#animate-a-blink) · [Choose an export](#choose-an-export) · [MCP tools](MCP.md) · [Build from source](#build-from-source)
 
-## Key Features
+| Canvas and timeline | Five-frame loop |
+| :---: | :---: |
+| [![PixelCanvas editor with the tools, layers and timeline visible](docs/images/main-window-en.png)](docs/images/main-window-en.png) | ![Animated blink](docs/images/demo.gif) |
 
-- **Canvas & Drawing**: 4×4 to 512×512 (non-square supported) with non-destructive expand/crop canvas resizing (9-anchor placement preserving all frames & layers, undoable), checkerboard transparency, pencil/eraser/eyedropper/bucket fill/linear gradient/line/rectangle/ellipse (filled toggle `U` and `Shift` 45°/square/circle constraint), brush sizes 1–32 px, selection (select all, cut, delete, flip, 90°/180° rotate, nearest-neighbor scale, and Windows clipboard PNG interop), independent horizontal & vertical symmetry mirroring, 1:1 / Fit live preview panel with independent animation loop playback, and `.pxpal` / `.hex` (Lospec) / `.gpl` (GIMP) palette import/export.
-- **Layers & Frame Animation**: Up to 32 layers (add, delete, visibility, reorder, rename, duplicate, and merge down) and 128 frames, 1–60 FPS playback, drag-and-drop timeline reordering (undoable), and red/blue onion skinning. Frame Details lets you set a tag and override the duration used in previews and GIFs.
-- **Zero-Dependency Exporters**: Pure managed encoders for nearest-neighbor **PNG** (1×–16×), merged-rectangle crisp **SVG**, looping **GIF** (auto 255-color quantization or fixed project palette), **Sprite Sheets**, and **PNG Frame Sequences** with reusable export presets. Sprite sheets can include a `.png.json` companion with frame rectangles, order, tags, and durations.
-- **Crash Recovery & Workspace Persistence**: Unified pixel and structural undo/redo with a memory budget, `.pxproj` projects, and Recent Projects (`Ctrl+Shift+O`). Background autosave backs up edited projects every minute with a matching `.undo` journal. The startup recovery list lets you pick another backup if one is damaged. Window, sidebar, and canvas preferences persist between sessions.
-- **Image Import Alpha**: Importing an animation frame or pasting an external image converts pixels below alpha 128 to transparent and the rest to opaque. The status bar reports when partial alpha was converted.
-- **Local MCP Server**: Stdio MCP server communicating with live Windows canvases over `CurrentUserOnly` named pipes (no open network ports). Exposes 8 grouped tools covering 83 actions on Windows, and automatically scopes to file-level `pixelcanvas_project` + `pixelcanvas_tool_info` on Linux/macOS. See [MCP.md](MCP.md) for the full contract.
-- **Self-Updater**: Checks [GitHub Releases](https://github.com/Limak313/PixelCanvas-pb/releases) every 24 hours (opt-out supported), verifies `.sha256` sidecars before installation, and supports optional Authenticode integrity + signer thumbprint pinning.
+> This guide covers `main`. The [v1.2.0 release](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.2.0) predates the latest changes. Build from source for full 8-bit alpha, both GIF transparency modes and the updated recovery workflow.
 
-## Screenshots
+## Install on Windows
 
-![Main Window (English UI)](docs/images/main-window-en.png)
+Open **Assets** on the [latest release](https://github.com/Limak313/PixelCanvas-pb/releases/latest). For Windows 10 or later, choose the installer ending in **`win-x64-setup.exe`** on most PCs or **`win-arm64-setup.exe`** on Windows on Arm.
 
-![Grid Detail](docs/images/grid-detail.png)
+| Package | File | Requirements |
+| --- | --- | --- |
+| Desktop installer | `PixelCanvas-…-setup.exe` | Includes the runtime and installs for the current user without admin rights |
+| Portable editor and MCP server | `PixelCanvas-Agent-….zip` | Extract and run `launch-canvas.cmd` |
+| Slim portable editor | `PixelCanvas-…-slim.zip` | Requires the matching [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) |
+| Local agent plugin | `pixelcanvas-plugin-….zip` | Windows x64, see the [plugin directory](pixelcanvas-plugin/) |
 
-![Demo Animation](docs/images/demo.gif)
+Compare the output of `Get-FileHash -Algorithm SHA256 <path>` with `SHA256SUMS.txt` on the release page. Save your work and close the editor before upgrading.
 
-## Download & Install (Windows 10+)
+## Animate a blink
 
-Download prebuilt releases from [GitHub Releases](https://github.com/Limak313/PixelCanvas-pb/releases):
+1. **Draw open eyes.** Press `B` for the pencil and draw a face on the default 32×32 canvas. Put the eyes on a separate layer.
+2. **Close the eyes.** Click **Copy** on the timeline. Draw the eyes half as tall. Copy again and draw a horizontal line for each closed eye. Onion skinning helps keep the eyes aligned.
+3. **Reopen them.** Copy the half-closed frame and drag the copy after the closed frame. Playback loops back to the open eyes.
+4. **Set the rhythm.** In **Frame Details**, override the project frame rate. Try 800 ms for the open eyes and 80 ms for each of the other three frames. Press **Play**, then save a `.pxproj` project.
+5. **Export** a GIF to share the animation or a sprite sheet to use in a game.
 
-- **Installer (Recommended)**: `PixelCanvas-<version>-win-x64-setup.exe` or `win-arm64-setup.exe` (~52 MB, self-contained, per-user install, no admin rights or .NET pre-install required).
-- **Portable Slim**: `PixelCanvas-<version>-<rid>-slim.zip` (~1 MB, requires [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)).
-- **Portable Self-Contained**: `PixelCanvas-Agent-<version>-<rid>.zip` (includes runtime + MCP server; run `.\generate-mcp-config.ps1` to generate client config).
-- **Agent Plugin**: `pixelcanvas-plugin-<version>.zip` (x64 local plugin package).
+<details>
+<summary>Shortcuts, drawing tools and canvas limits</summary>
 
-Verify downloads against `SHA256SUMS.txt` or the per-installer `.sha256` sidecar. Until a trusted CA code-signing certificate is configured, Windows SmartScreen may show an "Unknown publisher" warning on unsigned builds.
+- Press `B` for pencil, `E` for eraser, `I` for eyedropper, `G` for fill or `D` for gradient. Right-click to sample a color. Hold `Shift` to constrain shapes or press `U` to toggle solid fill.
+- Use horizontal and vertical symmetry, rotate or flip selections, and scale with nearest-neighbor sampling. Reference images stay out of exports. Use the built-in DB32 palette or import `.pxpal`, `.hex` and `.gpl` files.
+- New canvases allow 4–512 pixels per side. Resize to 1–1024 pixels per side and choose one of nine anchors across all frames and layers.
+- Work with up to 32 layers and 128 frames at 1–60 FPS, subject to a combined limit of 22 million layer pixels.
+- Press `F1` for shortcuts, `F2` for status or `F11` for immersive mode. Switch between English and Simplified Chinese in the bottom-right corner.
 
-## Build & Test from Source
+![Pixel grid detail](docs/images/grid-detail.png)
 
-Requires [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+</details>
+
+## Choose an export
+
+| Goal | Format | What you get |
+| --- | --- | --- |
+| Icons and translucent shadows | PNG | 8-bit alpha with 1×–16× nearest-neighbor scaling |
+| Scalable artwork | SVG | Adjacent pixels of the same color merged into rectangles |
+| Share a loop | GIF | Per-frame timing with automatic quantization or the project palette |
+| Game animation | Sprite sheet + JSON | Custom column count and optional layout metadata |
+| Compositing | PNG sequence | One image per frame and reusable presets |
+
+**For GIF edges**, choose an alpha threshold (default 128) for a transparent cutout, or composite against a background color for a known backdrop. GIF only supports fully transparent or opaque pixels. Choose PNG to keep partial alpha.
+
+With layout JSON enabled, `walk.png` comes with `walk.png.json`. It records each frame’s coordinates from the top left, scaled dimensions, order, tag and duration.
+
+## Save and recover
+
+Save a `.pxproj` to keep editing. Projects with partial alpha use v4. The editor also reads v1–v3. Keep a copy of the original if you plan to use an older editor.
+
+Modified projects are backed up every minute. After an interruption, pick a backup at startup. Its matching `.undo` journal restores up to 20 pixel undo and 20 redo steps per layer. Recovery retains the final layer and frame structure. Structural edits can only be undone in the original session.
+
+## Connect an MCP client
+
+Run `.\generate-mcp-config.ps1` in the portable package and merge the `pixelcanvas` entry from `mcp-config.json` into your client. Try asking it to draw a face on two layers and export a blinking animation.
+
+On Windows the local stdio server connects to live canvases through current-user named pipes. Linux and macOS support file-based project tools and exports. See the [MCP reference](MCP.md).
+
+## Build from source
+
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). From the repository root on Windows, run
+
+```powershell
+dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
+```
+
+<details>
+<summary>Testing and packaging</summary>
 
 ### Windows (Full Solution)
 
@@ -67,7 +111,9 @@ dotnet test PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
 python3 .github/mcp-smoke.py PixelCanvas.Mcp/bin/Release/net10.0/PixelCanvas.Mcp.dll
 ```
 
-## Packaging & Installer
+### Packaging and installer
+
+Run the install and uninstall check in a test profile without an existing PixelCanvas installation.
 
 ```powershell
 # Build Slim package + Agent plugin zip
@@ -77,6 +123,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-mcp.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Rid win-x64
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\verify-installer.ps1 -Rid win-x64
 ```
+
+</details>
 
 ## Contributing & Security
 

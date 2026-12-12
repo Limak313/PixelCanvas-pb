@@ -7,65 +7,93 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
 
-原生 Windows 桌面像素画工具（C# WinForms / .NET 10），内置零外部重型依赖的跨平台核心库与本地 stdio MCP 服务：核心逻辑与文件级 MCP 导出为跨平台 `net10.0`，可在 Linux/macOS 构建并运行；实时画布窗口宿主运行于 Windows 桌面。
+**在 Windows 上画一张像素头像，让它眨眨眼，再把动画导出成 GIF 或游戏精灵表。**
 
-## 功能简介
+[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [做一段眨眼动画](#做一段眨眼动画) · [选择导出格式](#选择导出格式) · [接入 MCP](MCP.md) · [从源码运行](#从源码运行)
 
-- **画布**：默认 32×32；预设 8/16/32/64/128/256/512；支持自定义 4–512（可非正方形），支持 9 宫格锚点无损扩边 / 裁剪（保留全部帧与图层，可用 `Ctrl+Z` 撤销），透明格显示棋盘格。
-- **绘画工具与选区**：画笔（B）、橡皮（E）、取色器（I）、油漆桶（G）、渐变（D），以及直线、矩形、椭圆（支持实心/空心切换 `U` 与 `Shift` 约束绘制 45°/正方/正圆）和选区（支持全选、取消、剪切、删除、水平/垂直翻转、90°/180° 旋转、最近邻缩放及 Windows 系统剪贴板 PNG 透明图互通）；画笔大小 1–32，右键快速取色；右侧栏顶部提供 1:1 / 适应实时预览与独立循环动画预览。
-- **对称绘制**：水平镜像 / 垂直镜像独立开关，可同时开启（一点对称 4 点）。
-- **图层与帧动画**：最多 32 图层（支持新建、删除、显隐、上下移、双击/快捷重命名、复制与向下合并）、128 帧（总图层像素上限 2200 万），1–60 FPS 循环播放，时间轴拖拽排序（可撤销）与红蓝洋葱皮。在「帧属性」中可设置标签和单帧时长，预览和 GIF 沿用帧时长。
-- **调色板与颜色替换**：内置 32 色 DawnBringer（DB32）+ 系统原生取色器，支持当前层批量换色与 `.pxpal` / `.hex`（Lospec）/ `.gpl`（GIMP）通用色板读写（支持拖放导入）。
-- **多格式无损导出**：
-  - **PNG**：1×–16× 最近邻放大，透明背景保留，手写纯托管编码器（不依赖 `System.Drawing`）。
-  - **SVG**：相邻同色像素合并为 `<rect>` 矢量色块，任意缩放不失真。
-  - **GIF**：循环动图，支持自动 255 色量化或工程固定索引调色板。
-  - **精灵表 / 序列帧**：可自定义列数、放大倍数与命名，并支持本机导出预设复用。勾选「同时导出帧布局 JSON」可生成 `.png.json`，提供帧坐标、尺寸、顺序、标签和时长。
-- **工程与安全恢复**：`.pxproj`（UTF-8 JSON + 行 RLE 编码，支持命令行传入路径、窗口拖放打开工程/色板/参考图及最近工程列表 `Ctrl+Shift+O`），支持 64 MiB 像素撤销栈和结构快照。每分钟在后台保存修改过的工程副本及配对的 `.undo` 日志。启动时可从恢复列表选择副本，遇到损坏项可以继续选择其他副本。窗口位置、边栏布局与常用画布偏好自动持久化。
-- **导入透明度**：导入为新帧或粘贴外部图片时，alpha 低于 128 的像素视为透明，其余为不透明。发生半透明转换时状态栏会提示。
-- **参考图与沉浸模式**：本地图片底图（不透明度与显隐可调，不进入工程与导出）；F11 全屏画图、F1 快捷键、F2 状态面板、高 DPI 整数倍缩放。
-- **中/英双语桌面界面**：默认跟随系统语言自动切换简体中文 / English，可通过窗口右下角状态栏语言菜单（`中文 ▾` / `EN ▾`）实时热切换并持久化，也支持通过环境变量 `PIXELCANVAS_LANG`（`auto` / `zh-CN` / `en`）覆盖。
-- **本地 MCP 服务**：通过仅限当前用户的命名管道连接运行中的画布，不监听网络端口；Windows 下暴露 8 个分组工具（覆盖 83 个动作），Linux/macOS 自动裁剪为文件级 `pixelcanvas_project` 与 `pixelcanvas_tool_info`。详见 [MCP.md](MCP.md)。
-- **自动更新与崩溃报告**：每 24 小时检查一次 [GitHub Releases](https://github.com/Limak313/PixelCanvas-pb/releases)，下载前由用户确认，强制校验 `.sha256` 侧车并支持签名完整性与指纹固定；崩溃默认仅写本地报告（不含工程内容、用户名或机器名）。
+| 从画布到时间轴 | 5 帧循环动画 |
+| :---: | :---: |
+| [![像素画布主窗口，左侧工具、中间画布、右侧图层和底部时间轴](docs/images/main-window.png)](docs/images/main-window.png) | ![五帧眨眼动画](docs/images/demo.gif) |
 
-## 界面预览
+> 本页介绍 `main` 分支。已发布的 [v1.2.0](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.2.0) 早于本轮更新。要使用完整的 8 位透明度、GIF 双模式和新的工程恢复逻辑，请从源码运行。
 
-32×32 四图层工程：左侧工具与画布尺寸，中间画布，右侧调色板与图层列表，底部帧时间轴。
+## 下载与安装
 
-![主界面](docs/images/main-window.png)
+前往 [Releases](https://github.com/Limak313/PixelCanvas-pb/releases/latest)，展开 **Assets**。Windows 10 及以上用户通常选择 **`win-x64-setup.exe`** 结尾的文件，Windows on Arm 设备选择 **`win-arm64-setup.exe`**。
 
-放大到 15× 并开启网格，逐像素绘制与取色效果：
+| 你的需求 | 选择的文件 | 使用方式 |
+| --- | --- | --- |
+| 日常绘画 | `PixelCanvas-…-setup.exe` | 双击安装到当前用户目录，自带运行时，无需管理员权限 |
+| 解压即用，或连接 AI 客户端 | `PixelCanvas-Agent-….zip` | 自带运行时和 MCP 服务，解压后运行 `launch-canvas.cmd` |
+| 已安装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0) | `PixelCanvas-…-slim.zip` | 选择与运行时架构一致的精简包 |
+| 安装本地 Agent 插件 | `pixelcanvas-plugin-….zip` | 适用于 Windows x64，参阅[插件目录](pixelcanvas-plugin/) |
 
-![网格细节](docs/images/grid-detail.png)
+可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件路径` 与发行页的 `SHA256SUMS.txt` 核对。安装版默认位于 `%LOCALAPPDATA%\Programs\PixelCanvas`。升级前请先保存工程并关闭画布。
 
-5 帧眨眼动画，由 `canvas_export_gif` 以 8× 放大导出：
+## 做一段眨眼动画
 
-![演示动画](docs/images/demo.gif)
+1. **画睁眼。** 在默认的 32×32 画布上按 `B` 选画笔，画出脸和眼睛。把眼睛放在独立图层，下一帧就只需改眼睛。
+2. **画半闭和闭眼。** 点底部时间轴的「复制」，把眼睛画矮一半。再复制一次，把眼睛改成一条横线。开启「洋葱皮」对齐相邻帧。
+3. **让眼睛重新睁开。** 复制半闭眼帧，拖到闭眼帧后面。循环播放时，最后一帧会回到第一帧。
+4. **调节节奏。** 在「帧属性」中关闭「使用工程帧率」，试试让睁眼帧停留 800 毫秒，另三帧各 80 毫秒。点「播放」预览，再保存为 `.pxproj`。
+5. **分享或接入游戏。** 点时间轴上的「GIF」导出动图，或点「精灵表」生成整张贴图和帧坐标。
 
-## 动画与精灵表导出
+<details>
+<summary>常用快捷键、绘画工具和画布规格</summary>
 
-1. 选中时间轴中的帧，点击「帧属性」填写标签。取消勾选「使用工程帧率」可为当前帧指定毫秒时长，适合在动作中加入停顿。
-2. 用右侧的独立动画预览检查节奏，或导出 GIF。未指定时长的帧按工程帧率播放。
-3. 在时间轴点击「精灵表」，设置每行帧数，勾选「同时导出帧布局 JSON」。例如导出 `walk.png` 会同时生成 `walk.png.json`，其中记录左上角为原点的帧坐标、缩放后的尺寸、标签和时长。
+| 操作 | 快捷键 |
+| --- | --- |
+| 画笔、橡皮、取色、填充、渐变 | `B`、`E`、`I`、`G`、`D` |
+| 快速取色、约束形状、切换实心 | 右键、`Shift`、`U` |
+| 撤销、最近工程 | `Ctrl+Z`、`Ctrl+Shift+O` |
+| 快捷键帮助、状态面板、沉浸模式 | `F1`、`F2`、`F11` |
 
-## 下载与安装（最终用户）
+- **画布**支持非正方形。新建时每边 4–512 像素，扩边或裁剪时每边 1–1024 像素。九宫格锚点决定保留的位置，调整会应用到所有帧和图层。
+- **绘画**可开启水平或垂直镜像，选区支持翻转、旋转和最近邻缩放。参考图只在编辑时显示。内置 DB32 色板，支持 `.pxpal`、`.hex` 和 `.gpl`。
+- **动画**支持最多 32 层、128 帧、1–60 FPS，所有帧的图层合计最多 2200 万像素。右下角可在中文和英文之间切换。
 
-前往 [GitHub Releases](https://github.com/Limak313/PixelCanvas-pb/releases) 下载适合您设备架构的包（最低支持 Windows 10）：
+![放大网格中的像素细节](docs/images/grid-detail.png)
 
-1. **推荐：自包含安装包**（`PixelCanvas-<version>-win-x64-setup.exe` 或 `win-arm64-setup.exe`，约 52 MB）
-   - 双击运行，支持简体中文 / 英文安装向导；安装到当前用户目录 `%LOCALAPPDATA%\Programs\PixelCanvas`，无需管理员权限、无需预装 .NET 10。
-   - 自动创建开始菜单项、可选桌面快捷方式与 `App Paths`（可在“运行”中直接输入 `PixelCanvas` 启动），卸载走“设置 → 应用”，不会删除您的工程与导出文件。
-   - 所有发行资产均在 `SHA256SUMS.txt` 与对应 `.sha256` 文件中提供校验和，可用 `Get-FileHash -Algorithm SHA256 <file>` 核对。
-   - **关于 SmartScreen 提示**：若当前版本尚未配置受信任 CA 代码签名证书，首次运行可能提示“未知发布者”，核对 SHA-256 一致后选择“更多信息 → 仍要运行”即可。
-2. **便携免安装 / Agent 集成**
-   - `PixelCanvas-<version>-<rid>-slim.zip`：框架依赖精简包（约 1 MB，需已安装对应架构的 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)）。
-   - `PixelCanvas-Agent-<version>-<rid>.zip`：自包含免安装包（内置完整运行时与 MCP 服务）。
-   - `pixelcanvas-plugin-<version>.zip`：本地 Agent 插件包（x64）。
-   - 解压后双击 `launch-canvas.cmd` 启动画布，或执行 `.\generate-mcp-config.ps1` 生成本地 MCP 客户端配置片段。
+</details>
 
-## 从源码构建与测试
+## 选择导出格式
 
-需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（Windows 可执行 `winget install Microsoft.DotNet.SDK.10`）。版本号由根目录 [Directory.Build.props](Directory.Build.props) 集中管理。
+| 用途 | 格式 | 关键选项 |
+| --- | --- | --- |
+| 头像、图标、半透明阴影 | PNG | 保留 8 位透明度，支持 1–16 倍最近邻放大 |
+| 网页图形、可缩放素材 | SVG | 相邻同色像素合并成矩形 |
+| 分享循环动图 | GIF | 可选自动量化或工程色板，沿用每帧时长 |
+| 游戏动画 | 精灵表 + JSON | 设置每行帧数，勾选「同时导出帧布局 JSON」 |
+| 后期合成 | PNG 序列帧 | 每帧一张图，可复用导出预设 |
+
+**半透明边缘怎么处理？** GIF 只能表示全透明或不透明。需要镂空背景时选「透明阈值」，默认值为 128。已知展示背景时选背景色合成，半透明边缘会与底色混合。需要保留完整 Alpha 时请用 PNG。
+
+导出 `walk.png` 时，配套的 `walk.png.json` 会记录每帧相对贴图左上角的坐标、缩放后的尺寸、顺序、标签和时长。
+
+## 保存与恢复
+
+- **继续编辑**请保存 `.pxproj` 工程。含半透明像素的工程使用 v4，当前版本也能读取 v1–v3。要在旧版中继续编辑，建议保留升级前的原文件。
+- **意外关闭后**，启动画布并从恢复列表选择副本。修改过的工程每分钟自动备份一次，配对的 `.undo` 日志每层最多恢复 20 步像素撤销和 20 步重做。
+- **跨会话恢复**保留最终帧和图层结构。删除图层、调整帧顺序等结构操作只能在当前会话撤销。
+
+## 连接本地 MCP
+
+在便携包目录运行 `.\generate-mcp-config.ps1`，将生成的 `mcp-config.json` 中的 `pixelcanvas` 配置合并到客户端。可以先试试这条指令：
+
+> 打开一个 32×32 画布，把脸和眼睛分成两层。做一段眨眼动画，再导出 GIF 和精灵表。
+
+Windows 上可操作实时画布，通信使用当前用户的命名管道。Linux 和 macOS 可运行核心库和文件级 MCP 工具。详见 [MCP 接入与操作参数](MCP.md)。
+
+## 从源码运行
+
+安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)，在仓库根目录执行以下命令启动 Windows 桌面版。
+
+```powershell
+dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
+```
+
+<details>
+<summary>构建、测试和源码目录</summary>
 
 ```powershell
 # 一键 Release 构建并运行全量无头测试（Core + Windows，排除 InteractiveUI）
@@ -97,6 +125,7 @@ dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
 ### 仓库结构
 
 - `PixelCanvas.Core/` — 跨平台核心库（`net10.0`：像素模型、工程读写、撤销日志、PNG/GIF/SVG/精灵表/序列帧导出、更新与崩溃模型）
+  - [Editing](PixelCanvas.Core/Editing/) 管理文档、编辑操作与历史记录，[Persistence](PixelCanvas.Core/Persistence/) 负责工程和恢复日志，[Export](PixelCanvas.Core/Export/) 负责导出，[Infrastructure](PixelCanvas.Core/Infrastructure/) 管理设置、路径和更新。
 - `PixelCanvas.Mcp/` — 跨平台 stdio MCP 宿主（`net10.0`）
 - `PixelCanvas/` — Windows WinForms 桌面界面（`net10.0-windows`）
 - `PixelCanvas.Core.Tests/` & `PixelCanvas.Tests/` — xUnit 单元测试、Golden 像素比对、控件事件测试与消息泵冒烟
@@ -105,14 +134,24 @@ dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
 - `installer/` — Inno Setup 安装包生成（`build-installer.ps1`）、静默装卸验收（`verify-installer.ps1`）、本地测试证书工具（`new-dev-cert.ps1`）
 - `deploy/` — 便携部署包随附说明与脚本模板
 
-## 自动更新与崩溃报告
+</details>
+
+<details>
+<summary>更新设置、语言和崩溃报告</summary>
+
+- 用 `PIXELCANVAS_SETTINGS_DIR` 指定设置目录的绝对路径。用 `PIXELCANVAS_LANG` 指定界面语言（`auto`、`zh-CN`、`en`）。
 
 - **更新源**：固定为 `Limak313/PixelCanvas-pb` 的最新正式 Release；仅接受附带 `.sha256` 侧车的安装包，下载完成后先核验 SHA-256 与文件大小。
 - **偏好与管理**：默认每 24 小时检查一次。点击窗口右下角状态栏“检查更新”可手动检查，即使当前已是最新版本也会弹出设置窗口，可随时关闭“启动时自动检查更新”、访问 Releases 页面或打开崩溃报告目录；也可通过环境变量 `PIXELCANVAS_DISABLE_UPDATE_CHECK=1` 禁用启动检查。
 - **签名者固定（可选）**：设置 `PIXELCANVAS_UPDATE_SIGNER_THUMBPRINT=<40位SHA-1指纹>` 后，安装前会通过 `WinVerifyTrust` 校验 PE Authenticode 签名完整性并比对证书指纹。
 - **崩溃报告**：默认仅写入 `%LOCALAPPDATA%\PixelCanvas\CrashReports`（同名 `.json` 与 `.txt`），不采集工程像素、用户名或机器名。仅当显式设置 `PIXELCANVAS_CRASH_ENDPOINT=https://...`（调试时允许本机回环 HTTP）才联网上报；如需鉴权可配置 `PIXELCANVAS_CRASH_TOKEN`。
 
-## 打包与代码签名
+</details>
+
+<details>
+<summary>打包与代码签名</summary>
+
+静默装卸测试会写入当前用户的应用注册信息，建议在没有安装 PixelCanvas 的测试环境运行。
 
 ```powershell
 # 生成精简包 + Agent 插件包（默认 win-x64）
@@ -130,6 +169,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\verify-installer
 ```
 
 配置受信任 CA 签发的代码签名证书（OV/EV）后，可通过 `-SignPfxPath` / `-SignPfxPassword`、环境变量 `PIXELCANVAS_SIGN_PFX*` / `PIXELCANVAS_SIGN_THUMBPRINT`，或在 GitHub Secrets 中配置 `PIXELCANVAS_SIGN_PFX_BASE64` + `PIXELCANVAS_SIGN_PFX_PASSWORD` 同时签名 `PixelCanvas.exe`、`PixelCanvas.Mcp.exe` 与安装包外壳。本地验证签名链路可使用 `.\installer\new-dev-cert.ps1` 生成自签名测试证书（写入被 `.gitignore` 排除的 `.signing\`）。
+
+</details>
 
 ## 参与贡献与安全反馈
 
