@@ -6,8 +6,11 @@ namespace PixelCanvas;
 internal sealed class PreviewWindow : Form
 {
     private readonly CanvasPreviewControl _view = new() { Dock = DockStyle.Fill, FitMode = true };
-    private readonly Label _info = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-        ForeColor = PixelTheme.TextMuted, AutoEllipsis = true };
+    private readonly Label _info = new()
+    {
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+        ForeColor = PixelTheme.TextMuted, AutoEllipsis = true
+    };
     private readonly PixelButton _mode = new() { Dock = DockStyle.Right, Width = 68 };
     private readonly PixelButton _play = new() { Dock = DockStyle.Right, Width = 76 };
     private Size _sourceSize;
