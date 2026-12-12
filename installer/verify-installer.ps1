@@ -63,6 +63,9 @@ if ($Rid -eq 'win-arm64' -and $hostArch -ne 'ARM64') {
 $installDir = Join-Path $env:TEMP ("pc-installer-verify-" + [guid]::NewGuid().ToString('N'))
 $logPath = Join-Path $env:TEMP ("pc-installer-verify-" + [guid]::NewGuid().ToString('N') + '.log')
 $installed = $false
+$assocExtKey = 'HKCU:\Software\Classes\.pxproj'
+$previousDefault = (Get-ItemProperty -LiteralPath $assocExtKey -ErrorAction SilentlyContinue).'(default)'
+$openWithKey = Join-Path $assocExtKey 'OpenWithProgids'
 try {
     Write-Host "Silent install to temp dir: $installDir"
     $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$installDir", "/LOG=$logPath")
@@ -92,6 +95,15 @@ try {
     $appPath = (Get-ItemProperty -LiteralPath $appPathKey -ErrorAction SilentlyContinue).'(default)'
     Assert ($appPath -eq (Join-Path $installDir 'app\PixelCanvas.exe')) "App Paths does not point to install dir: $appPath"
 
+    $assocProgId = (Get-ItemProperty -LiteralPath $assocExtKey -ErrorAction SilentlyContinue).'(default)'
+    Assert ($assocProgId -eq $previousDefault) '.pxproj default changed during install.'
+    Assert ((Get-Item -LiteralPath $openWithKey).GetValueNames() -contains 'PixelCanvas.Project') 'Missing Open With entry.'
+
+    $assocCmdKey = 'HKCU:\Software\Classes\PixelCanvas.Project\shell\open\command'
+    $assocCmd = (Get-ItemProperty -LiteralPath $assocCmdKey -ErrorAction SilentlyContinue).'(default)'
+    $expectedCmd = "`"$(Join-Path $installDir 'app\PixelCanvas.exe')`" `"%1`""
+    Assert ($assocCmd -eq $expectedCmd) "Unexpected .pxproj open command: $assocCmd"
+
     $uninstallKey = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
         ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
         Where-Object { $_.DisplayName -eq 'PixelCanvas' -and $_.UninstallString -like "*$installDir*" } |
@@ -110,6 +122,13 @@ try {
     }
     Assert (-not (Test-Path -LiteralPath (Join-Path $installDir 'app\PixelCanvas.exe'))) 'app\PixelCanvas.exe still exists after uninstall.'
     Assert (-not (Test-Path -LiteralPath $appPathKey)) 'App Paths registry key still exists after uninstall.'
+    Assert (-not (Test-Path -LiteralPath 'HKCU:\Software\Classes\PixelCanvas.Project')) 'PixelCanvas.Project ProgID key still exists after uninstall.'
+    Assert ((Get-ItemProperty -LiteralPath $assocExtKey -ErrorAction SilentlyContinue).'(default)' -eq $previousDefault) '.pxproj default changed during uninstall.'
+    if (Test-Path -LiteralPath $openWithKey) {
+        Assert ((Get-Item -LiteralPath $openWithKey).GetValueNames() -notcontains 'PixelCanvas.Project') 'Open With entry still exists.'
+        $remaining = Get-Item -LiteralPath $openWithKey
+        Assert ($remaining.ValueCount -gt 0 -or $remaining.SubKeyCount -gt 0) 'Empty OpenWithProgids key left after uninstall.'
+    }
     Write-Host 'Installer lifecycle verification passed.'
 } finally {
     if ($installed -and -not $KeepInstall -and (Test-Path -LiteralPath (Join-Path $installDir 'unins000.exe'))) {

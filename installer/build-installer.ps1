@@ -152,13 +152,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
         '[CustomMessages]',
         'english.McpDocs=Open MCP guide',
         'english.Readme=Open README',
-        'english.AppPath=PixelCanvas application'
+        'english.AppPath=PixelCanvas application',
+        'english.ProjectFileType=PixelCanvas Project'
     )
     if ($hasChinese) {
         $customLines += @(
             'chinesesimplified.McpDocs=打开 MCP 说明',
             'chinesesimplified.Readme=打开说明文档',
-            'chinesesimplified.AppPath=PixelCanvas 程序'
+            'chinesesimplified.AppPath=PixelCanvas 程序',
+            'chinesesimplified.ProjectFileType=PixelCanvas 工程'
         )
     }
     $customMessages = $customLines -join "`r`n"
@@ -207,6 +209,7 @@ CloseApplications=yes
 CloseApplicationsFilter=PixelCanvas.exe,PixelCanvas.Mcp.exe
 RestartApplications=no
 SetupLogging=yes
+ChangesAssociations=yes
 
 [Languages]
 $languageBlock
@@ -228,9 +231,39 @@ Name: "{autodesktop}\PixelCanvas"; Filename: "{app}\app\PixelCanvas.exe"; Workin
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\PixelCanvas.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\app\PixelCanvas.exe"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\.pxproj\OpenWithProgids"; ValueType: string; ValueName: "PixelCanvas.Project"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\PixelCanvas.Project"; ValueType: string; ValueName: ""; ValueData: "{cm:ProjectFileType}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\PixelCanvas.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\app\PixelCanvas.exe,0"
+Root: HKCU; Subkey: "Software\Classes\PixelCanvas.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\app\PixelCanvas.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\app\PixelCanvas.exe"; Description: "{cm:LaunchProgram,PixelCanvas}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Retire only unchanged scripts distributed with 1.0.47, after the replacements exist.
+procedure RetireLegacyScript(Name, ExpectedHash: String);
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{app}\') + Name;
+  if not FileExists(Path) then exit;
+  try
+    if CompareText(GetSHA256OfFile(Path), ExpectedHash) <> 0 then
+      Log('Keeping customized script: ' + Path)
+    else if not DeleteFile(Path) then
+      Log('Cannot remove legacy script: ' + Path);
+  except
+    Log('Cannot verify legacy script: ' + Path);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then begin
+    RetireLegacyScript('启动画布.cmd', '97931F84A9C62CCC95D4083F798362D8C5835557D598F7365A95135A1A2F719B');
+    RetireLegacyScript('生成客户端配置.ps1', '15EA7ADC745C613A35360855FCED367C19471A542ECA1F4332763D6E6A78C13C');
+  end;
+end;
 "@
     Set-Content -LiteralPath $issPath -Value $iss -Encoding utf8
 
