@@ -62,8 +62,8 @@ jobs:
       - name: Package deployment zips & Agent plugin (x64 + arm64)
         shell: pwsh
         run: |
-          .\scripts\package-mcp.ps1 -Mode All -Rid win-x64
-          .\scripts\package-mcp.ps1 -Mode All -Rid win-arm64 -NoPlugin
+          .\build\package-mcp.ps1 -Mode All -Rid win-x64
+          .\build\package-mcp.ps1 -Mode All -Rid win-arm64 -NoPlugin
 
       - name: Package installers (x64 + arm64)
         shell: pwsh
@@ -79,8 +79,8 @@ jobs:
           } else {
             Write-Host 'PIXELCANVAS_SIGN_PFX_BASE64 not configured; building unsigned installers.'
           }
-          .\installer\build-installer.ps1 -PackageRoot "PixelCanvas-Agent-$version-win-x64" -Rid win-x64 @signArgs
-          .\installer\build-installer.ps1 -PackageRoot "PixelCanvas-Agent-$version-win-arm64" -Rid win-arm64 @signArgs
+          .\build\installer\build-installer.ps1 -PackageRoot "PixelCanvas-Agent-$version-win-x64" -Rid win-x64 @signArgs
+          .\build\installer\build-installer.ps1 -PackageRoot "PixelCanvas-Agent-$version-win-arm64" -Rid win-arm64 @signArgs
 
       - name: Verify installers (lifecycle + metadata + checksum)
         shell: pwsh
@@ -91,8 +91,8 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:PIXELCANVAS_SIGN_PFX_BASE64)) {
             $signArgs['RequireSignature'] = $true
           }
-          .\installer\verify-installer.ps1 -Rid win-x64 @signArgs
-          .\installer\verify-installer.ps1 -Rid win-arm64 -SkipInstall @signArgs
+          .\build\installer\verify-installer.ps1 -Rid win-x64 @signArgs
+          .\build\installer\verify-installer.ps1 -Rid win-arm64 -SkipInstall @signArgs
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
@@ -121,9 +121,9 @@ jobs:
         run: |
           $version = [string]([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
           $tag = $env:GITHUB_REF_NAME
-          $changelog = Get-Content CHANGELOG.md -Raw
+          $changelog = Get-Content docs/CHANGELOG.md -Raw
           $section = [regex]::Match($changelog, "(?s)##\s*\[(?:未发布.*?)?$([regex]::Escape($version))\].*?(?=\n##\s*\[|\z)").Value.Trim()
-          if (-not $section) { $section = "## [$version]" + [Environment]::NewLine + [Environment]::NewLine + "见 CHANGELOG.md。" }
+          if (-not $section) { $section = "## [$version]" + [Environment]::NewLine + [Environment]::NewLine + "见 docs/CHANGELOG.md。" }
           $assetsNote = @(
             ''
             '---'

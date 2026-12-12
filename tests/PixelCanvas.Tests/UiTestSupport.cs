@@ -10,7 +10,7 @@ namespace PixelCanvas.Tests;
 /// UI 冒烟测试共享辅助：在 STA 线程内创建 WinForms 窗体与控件，并通过反射访问 MainForm 私有成员。
 /// 用例按环境依赖分两组：Category=UiHost（只要求能创建窗体句柄，随默认门禁进 CI）与
 /// Category=InteractiveUI（依赖真实 WinForms 定时器消息泵；CI 的 ui-probe 非阻塞连跑 20 次测量，
-/// 本机可用 --filter "Category=InteractiveUI" 或 .\scripts\build-and-test.ps1 -Ui 执行）。
+/// 本机可用 --filter "Category=InteractiveUI" 或 .\build\build-and-test.ps1 -Ui 执行）。
 /// </summary>
 internal static class UiTestSupport
 {

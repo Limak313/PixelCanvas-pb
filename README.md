@@ -1,6 +1,6 @@
 # PixelCanvas 像素画布
 
-[简体中文](README.md) | [English](README.en.md)
+[简体中文](README.md) | [English](docs/README.en.md)
 
 [![CI](https://github.com/Limak313/PixelCanvas-pb/actions/workflows/ci.yml/badge.svg)](https://github.com/Limak313/PixelCanvas-pb/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Limak313/PixelCanvas-pb)](https://github.com/Limak313/PixelCanvas-pb/releases)
@@ -9,7 +9,7 @@
 
 **在 Windows 上画出像素世界，逐帧赋予它动感，再导出 GIF 或游戏精灵表。**
 
-[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [拆解动画](#月海列车) · [选择导出格式](#选择导出格式) · [接入 MCP](MCP.md) · [从源码运行](#从源码运行)
+[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [拆解动画](#月海列车) · [选择导出格式](#选择导出格式) · [接入 MCP](docs/MCP.md) · [从源码运行](#从源码运行)
 
 <p align="center">
   <img src="docs/images/demo.gif" width="448" alt="樱花飘过石桥，红色列车驶过月光下的海湾，暖黄车窗倒映在水里">
@@ -30,7 +30,7 @@
 | 日常绘画 | `PixelCanvas-…-setup.exe` | 双击安装到当前用户目录，自带运行时，无需管理员权限 |
 | 解压即用，或连接 AI 客户端 | `PixelCanvas-Agent-….zip` | 自带运行时和 MCP 服务，解压后运行 `launch-canvas.cmd` |
 | 已安装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0) | `PixelCanvas-…-slim.zip` | 选择与运行时架构一致的精简包 |
-| 安装本地 Agent 插件 | `pixelcanvas-plugin-….zip` | 适用于 Windows x64，参阅[插件目录](pixelcanvas-plugin/) |
+| 安装本地 Agent 插件 | `pixelcanvas-plugin-….zip` | 适用于 Windows x64，参阅[插件目录](build/plugin/) |
 
 可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件路径` 与发行页的 `SHA256SUMS.txt` 核对。安装版默认位于 `%LOCALAPPDATA%\Programs\PixelCanvas`。升级前请先保存工程并关闭画布。
 
@@ -87,14 +87,14 @@
 
 > 把《月海列车》的工程副本导出成精灵表，每行放 12 帧，同时生成帧布局 JSON。
 
-Windows 上可操作实时画布，通信使用当前用户的命名管道。Linux 和 macOS 可运行核心库和文件级 MCP 工具。详见 [MCP 接入与操作参数](MCP.md)。
+Windows 上可操作实时画布，通信使用当前用户的命名管道。Linux 和 macOS 可运行核心库和文件级 MCP 工具。详见 [MCP 接入与操作参数](docs/MCP.md)。
 
 ## 从源码运行
 
 安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)，在仓库根目录执行以下命令启动 Windows 桌面版。
 
 ```powershell
-dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
+dotnet run --project src/PixelCanvas/PixelCanvas.csproj -c Release
 ```
 
 <details>
@@ -102,20 +102,20 @@ dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
 
 ```powershell
 # 一键 Release 构建并运行全量无头测试（Core + Windows，排除 InteractiveUI）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-and-test.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\build-and-test.ps1
 
 # 连同真实消息泵 InteractiveUI 冒烟组一起运行（需已登录交互式桌面）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-and-test.ps1 -Ui
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\build-and-test.ps1 -Ui
 
 # 收集覆盖率并生成 HTML 报告（需安装 dotnet-reportgenerator-globaltool）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-and-test.ps1 -Coverage
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\build-and-test.ps1 -Coverage
 ```
 
 或使用 `dotnet` CLI 分步执行（Linux/macOS 可直接运行核心库与无头 MCP 测试）：
 
 ```bash
-dotnet build PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release -warnaserror
-dotnet test PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
+dotnet build tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release -warnaserror
+dotnet test tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
 ```
 
 Windows 全量解决方案：
@@ -124,20 +124,18 @@ Windows 全量解决方案：
 dotnet format whitespace PixelCanvas.slnx --verify-no-changes
 dotnet build PixelCanvas.slnx -c Release -warnaserror
 dotnet test PixelCanvas.slnx -c Release --filter "Category!=InteractiveUI"
-dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
+dotnet run --project src/PixelCanvas/PixelCanvas.csproj -c Release
 ```
 
 ### 仓库结构
 
-- `PixelCanvas.Core/` — 跨平台核心库（`net10.0`：像素模型、工程读写、撤销日志、PNG/GIF/SVG/精灵表/序列帧导出、更新与崩溃模型）
-  - [Editing](PixelCanvas.Core/Editing/) 管理文档、编辑操作与历史记录，[Persistence](PixelCanvas.Core/Persistence/) 负责工程和恢复日志，[Export](PixelCanvas.Core/Export/) 负责导出，[Infrastructure](PixelCanvas.Core/Infrastructure/) 管理设置、路径和更新。
-- `PixelCanvas.Mcp/` — 跨平台 stdio MCP 宿主（`net10.0`）
-- `PixelCanvas/` — Windows WinForms 桌面界面（`net10.0-windows`）
-- `PixelCanvas.Core.Tests/` & `PixelCanvas.Tests/` — xUnit 单元测试、Golden 像素比对、控件事件测试与消息泵冒烟
-- `pixelcanvas-plugin/` — Agent 插件清单与技能源码模板（仓库不提交二进制，打包时动态注入）
-- `scripts/` — 构建测试（`build-and-test.ps1`）、便携包与插件打包（`package-mcp.ps1`）、跨进程 MCP 冒烟（`verify-mcp-package.ps1`）
-- `installer/` — Inno Setup 安装包生成（`build-installer.ps1`）、静默装卸验收（`verify-installer.ps1`）、本地测试证书工具（`new-dev-cert.ps1`）
-- `deploy/` — 便携部署包随附说明与脚本模板
+| 目录 | 内容 |
+|---|---|
+| [src/](src/) | [桌面编辑器](src/PixelCanvas/)、[跨平台核心](src/PixelCanvas.Core/) 和 [MCP 服务](src/PixelCanvas.Mcp/) |
+| [tests/](tests/) | 核心测试、Windows 界面测试和像素比对基线 |
+| [build/](build/) | 构建脚本、安装器、便携包和插件模板 |
+| [docs/](docs/) | 使用文档、更新记录、示例工程和预览图 |
+| [.github/](.github/) | 自动化检查、发布流程和社区指南 |
 
 </details>
 
@@ -160,29 +158,29 @@ dotnet run --project PixelCanvas/PixelCanvas.csproj -c Release
 
 ```powershell
 # 生成精简包 + Agent 插件包（默认 win-x64）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-mcp.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\package-mcp.ps1
 
 # 仅构建并打包 Agent 插件 zip（产物位于仓库根目录，不污染源码树）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-mcp.ps1 -PluginOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\package-mcp.ps1 -PluginOnly
 
 # 同时生成 Slim 与 Bundle，支持交叉编译 win-arm64
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-mcp.ps1 -Mode All -Rid win-arm64 -NoPlugin
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\package-mcp.ps1 -Mode All -Rid win-arm64 -NoPlugin
 
 # 生成并验收 Windows 安装包（需预先安装 Inno Setup 6）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Rid win-x64
-powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\verify-installer.ps1 -Rid win-x64
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\installer\build-installer.ps1 -Rid win-x64
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build\installer\verify-installer.ps1 -Rid win-x64
 ```
 
-配置受信任 CA 签发的代码签名证书（OV/EV）后，可通过 `-SignPfxPath` / `-SignPfxPassword`、环境变量 `PIXELCANVAS_SIGN_PFX*` / `PIXELCANVAS_SIGN_THUMBPRINT`，或在 GitHub Secrets 中配置 `PIXELCANVAS_SIGN_PFX_BASE64` + `PIXELCANVAS_SIGN_PFX_PASSWORD` 同时签名 `PixelCanvas.exe`、`PixelCanvas.Mcp.exe` 与安装包外壳。本地验证签名链路可使用 `.\installer\new-dev-cert.ps1` 生成自签名测试证书（写入被 `.gitignore` 排除的 `.signing\`）。
+配置受信任 CA 签发的代码签名证书（OV/EV）后，可通过 `-SignPfxPath` / `-SignPfxPassword`、环境变量 `PIXELCANVAS_SIGN_PFX*` / `PIXELCANVAS_SIGN_THUMBPRINT`，或在 GitHub Secrets 中配置 `PIXELCANVAS_SIGN_PFX_BASE64` + `PIXELCANVAS_SIGN_PFX_PASSWORD` 同时签名 `PixelCanvas.exe`、`PixelCanvas.Mcp.exe` 与安装包外壳。本地验证签名链路可使用 `.\build\installer\new-dev-cert.ps1` 生成自签名测试证书（写入被 `.gitignore` 排除的 `.signing\`）。
 
 </details>
 
 ## 参与贡献与安全反馈
 
-- 贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)
-- 安全策略与漏洞上报见 [SECURITY.md](SECURITY.md)
-- 行为准则见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- 版本变更历史见 [CHANGELOG.md](CHANGELOG.md)
+- 贡献指南见 [CONTRIBUTING.md](.github/CONTRIBUTING.md)
+- 安全策略与漏洞上报见 [SECURITY.md](.github/SECURITY.md)
+- 行为准则见 [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md)
+- 版本变更历史见 [CHANGELOG.md](docs/CHANGELOG.md)
 
 ## 许可
 

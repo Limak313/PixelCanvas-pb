@@ -7,7 +7,7 @@ param(
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path -Parent $PSScriptRoot
+$projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $version = [string]([xml](Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props'))).Project.PropertyGroup.Version
 $signingDir = Join-Path $projectRoot '.signing'
 $pfxPath = Join-Path $signingDir 'PixelCanvas-Dev.pfx'
@@ -68,5 +68,5 @@ Write-Host "  CER       : $cerPath"
 Write-Host "  Password  : $passwordPath (local only; gitignored)"
 Write-Host ''
 Write-Host 'Example signing command:'
-Write-Host "  .\installer\build-installer.ps1 -PackageRoot PixelCanvas-Agent-$version-win-x64 -Rid win-x64 ``"
+Write-Host "  .\build\installer\build-installer.ps1 -PackageRoot PixelCanvas-Agent-$version-win-x64 -Rid win-x64 ``"
 Write-Host "    -SignPfxPath '$pfxPath' -SignPfxPassword (Get-Content '$passwordPath' -Raw).Trim() -NoTimestamp"

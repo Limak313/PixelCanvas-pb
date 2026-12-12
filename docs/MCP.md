@@ -88,13 +88,13 @@ canvas_import_frame 保留半透明像素，兼容字段 alphaQuantized 返回 f
 在仓库根目录构建无头 MCP 服务（需安装 .NET 10 SDK，Windows/Linux/macOS 均可）：
 
 ```bash
-dotnet build PixelCanvas.Mcp/PixelCanvas.Mcp.csproj -c Release
+dotnet build src/PixelCanvas.Mcp/PixelCanvas.Mcp.csproj -c Release
 ```
 
-桌面程序仍需 Windows：`dotnet build PixelCanvas/PixelCanvas.csproj -c Release`。无头核心测试可在任意平台运行：
+桌面程序仍需 Windows：`dotnet build src/PixelCanvas/PixelCanvas.csproj -c Release`。无头核心测试可在任意平台运行：
 
 ```bash
-dotnet test PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
+dotnet test tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Release
 ```
 
 ### 批量绘画与保存导出

@@ -60,11 +60,11 @@ jobs:
 
       - name: Verify Agent plugin packaging
         shell: pwsh
-        run: .\scripts\package-mcp.ps1 -PluginOnly
+        run: .\build\package-mcp.ps1 -PluginOnly
 
       - name: Cross-build Windows arm64 self-contained bundle
         shell: pwsh
-        run: .\scripts\package-mcp.ps1 -Mode Bundle -Rid win-arm64 -NoPlugin
+        run: .\build\package-mcp.ps1 -Mode Bundle -Rid win-arm64 -NoPlugin
 
       - name: Build coverage report
         if: always()
@@ -107,8 +107,8 @@ jobs:
         with:
           name: release-build
           path: |
-            PixelCanvas/bin/Release/net10.0-windows/
-            PixelCanvas.Mcp/bin/Release/net10.0/
+            src/PixelCanvas/bin/Release/net10.0-windows/
+            src/PixelCanvas.Mcp/bin/Release/net10.0/
           retention-days: 14
 
   ui-probe:
@@ -128,10 +128,10 @@ jobs:
           cache-dependency-path: '**/*.csproj'
 
       - name: Restore
-        run: dotnet restore PixelCanvas.Tests/PixelCanvas.Tests.csproj --nologo
+        run: dotnet restore tests/PixelCanvas.Tests/PixelCanvas.Tests.csproj --nologo
 
       - name: Build test host
-        run: dotnet build PixelCanvas.Tests/PixelCanvas.Tests.csproj -c Release --no-restore --nologo -warnaserror
+        run: dotnet build tests/PixelCanvas.Tests/PixelCanvas.Tests.csproj -c Release --no-restore --nologo -warnaserror
 
       - name: Run InteractiveUI 20 times
         shell: pwsh
@@ -141,7 +141,7 @@ jobs:
           New-Item -ItemType Directory -Force ui-probe | Out-Null
           for ($i = 1; $i -le 20; $i++) {
             Write-Host "::group::InteractiveUI run $i/20"
-            dotnet test PixelCanvas.Tests/PixelCanvas.Tests.csproj -c Release --no-build --nologo `
+            dotnet test tests/PixelCanvas.Tests/PixelCanvas.Tests.csproj -c Release --no-build --nologo `
               --filter "Category=InteractiveUI" `
               --logger "trx;LogFileName=interactive-ui-$i.trx" `
               --results-directory ui-probe
@@ -176,15 +176,15 @@ jobs:
 
       - name: Build Core, MCP and core tests
         run: >-
-          dotnet build PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj
+          dotnet build tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj
           -c Release --nologo -warnaserror
 
       - name: Run core tests (no UI)
         run: >-
-          dotnet test PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj
+          dotnet test tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj
           -c Release --no-build --nologo
 
       - name: MCP stdio smoke (file tools + PNG export)
         run: >-
           python3 .github/mcp-smoke.py
-          PixelCanvas.Mcp/bin/Release/net10.0/PixelCanvas.Mcp.dll
+          src/PixelCanvas.Mcp/bin/Release/net10.0/PixelCanvas.Mcp.dll
