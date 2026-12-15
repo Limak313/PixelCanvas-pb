@@ -1,0 +1,27 @@
+name: Native Windows ARM64 SIMD
+on:
+  push:
+    branches: [codex/arm64-simd-1215]
+permissions:
+  contents: read
+jobs:
+  simd:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify native ARM64 SIMD and compare every alpha pair
+        shell: pwsh
+        run: |
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') { throw 'Native ARM64 required' }
+          dotnet --info
+          Get-FileHash src/PixelCanvas.Core/FrameComposite.cs | Format-List
+          dotnet test tests/PixelCanvas.Core.Tests -c Release --arch arm64 --filter "FullyQualifiedName~SimdAcceptanceTests" --logger "console;verbosity=detailed" --logger "trx;LogFileName=simd.trx" --results-directory output
+          if ($LASTEXITCODE) { throw 'SIMD test failed' }
+          [xml]$result = Get-Content output/simd.trx -Raw
+          if ($result.TestRun.ResultSummary.Counters.passed -ne '3') { throw 'Expected three passed tests' }
