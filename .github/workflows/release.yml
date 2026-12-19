@@ -9,7 +9,8 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    # v2.0.0 is published from the already verified x64 installer only.
+    tags: ['v*', '!v2.0.0']
   workflow_dispatch:
 
 env:

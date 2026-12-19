@@ -9,7 +9,7 @@
 
 **在 Windows 上画出像素世界，逐帧赋予它动感，再导出 GIF 或游戏精灵表。**
 
-[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [拆解动画](#月海列车) · [选择导出格式](#选择导出格式) · [角色工作台（源码版）](docs/Actors.md) · [接入 MCP](docs/MCP.md) · [从源码运行](#从源码运行)
+[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [拆解动画](#月海列车) · [选择导出格式](#选择导出格式) · [角色工作台](docs/Actors.md) · [接入 MCP](docs/MCP.md) · [从源码运行](#从源码运行)
 
 <p align="center">
   <img src="docs/images/demo.gif" width="448" alt="樱花飘过石桥，红色列车驶过月光下的海湾，暖黄车窗倒映在水里">
@@ -22,6 +22,8 @@
 > **v1.3.0** 新增独立预览窗口。点击右侧「实时预览」的「独立窗口」，或双击预览图，就能一边编辑当前帧，一边循环播放动画。
 
 ## 下载与安装
+
+> **2.0.0 Windows x64**：从 [v2.0.0 发布页](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v2.0.0) 手动下载安装包。此次未提供 ARM64 包、便携包或单独插件。ARM64 请继续使用 [v1.3.0](https://github.com/Limak313/PixelCanvas-pb/releases/tag/v1.3.0)。以下多种分发形式适用于提供对应附件的历史版本。
 
 前往 [Releases](https://github.com/Limak313/PixelCanvas-pb/releases/latest)，展开 **Assets**。Windows 10 及以上用户通常选择 **`win-x64-setup.exe`** 结尾的文件，Windows on Arm 设备选择 **`win-arm64-setup.exe`**。
 
