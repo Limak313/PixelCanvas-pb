@@ -25,6 +25,12 @@ internal sealed class EditorHistory(CanvasDocument document)
         layer.History.CommitChange(before, layer.Grid.RawPixels, History.NextSeq());
     }
 
+    internal void Commit(Layer layer, StrokeSnapshot before)
+    {
+        Branch();
+        before.Commit(layer.History, layer.Grid.RawPixels, History.NextSeq());
+    }
+
     internal Action<Layer, int[]> Transaction()
     {
         long? sequence = null;
@@ -64,8 +70,7 @@ internal sealed class EditorHistory(CanvasDocument document)
     {
         var history = layer.History;
         if (redo ? !history.CanRedo : !history.CanUndo) return false;
-        var current = layer.Grid.Snapshot();
-        layer.Grid.Restore(redo ? history.Redo(current) : history.Undo(current));
+        history.ApplyTo(layer.Grid, redo);
         return true;
     }
 

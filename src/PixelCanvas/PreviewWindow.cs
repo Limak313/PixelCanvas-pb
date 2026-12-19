@@ -18,12 +18,9 @@ internal sealed class PreviewWindow : Form
 
     internal PreviewWindow(Func<Bitmap?> source, Action togglePlayback)
     {
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
-        ClientSize = new Size(480, 368);
-        MinimumSize = new Size(360, 190);
+        ClientSize = LogicalToDeviceUnits(new Size(480, 368));
         Padding = new Padding(8);
         var bar = new Panel { Dock = DockStyle.Bottom, Height = 38, Padding = new Padding(0, 8, 0, 0) };
         bar.Controls.AddRange([_info, _mode, _play]);
@@ -38,6 +35,19 @@ internal sealed class PreviewWindow : Form
         };
         _play.Click += (_, _) => togglePlayback();
         PixelTheme.ApplyThemeTree(this);
+        void FitBar()
+        {
+            Padding = new Padding(LogicalToDeviceUnits(6));
+            bar.Height = Font.Height + 18;
+            _mode.Width = Math.Max(64, LogicalToDeviceUnits(56));
+            _play.Width = Math.Max(72, LogicalToDeviceUnits(60));
+            UpdateScale();
+        }
+        FontChanged += (_, _) => FitBar();
+        WindowRequest.Track(this, (dpi, area) => new Size(
+            Math.Min(area.Width, Math.Max(360, 300 * dpi / 96)),
+            Math.Min(area.Height, Math.Max(210, 160 * dpi / 96))), FitBar);
+        FitBar();
     }
 
     internal void ApplyLocalization(Font font)
@@ -49,7 +59,7 @@ internal sealed class PreviewWindow : Form
         _play.AccessibleDescription = UiText.PreviewPlayTip;
     }
 
-    internal void RefreshPixels() => _view.Invalidate();
+    internal void RefreshPixels(Rectangle region = default) => _view.InvalidatePixels(region);
 
     internal void Sync(Size size, int frame, int count, bool previewPlaying, bool mainPlaying)
     {

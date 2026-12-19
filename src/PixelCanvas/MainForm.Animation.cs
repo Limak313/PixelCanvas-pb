@@ -41,7 +41,7 @@ public sealed partial class MainForm
     private Control BuildAnimationBar()
     {
         var root = new Panel { Dock = DockStyle.Bottom, Height = 144, BackColor = PixelTheme.ChromeBg };
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, BackColor = PixelTheme.SidebarBg, Padding = new Padding(10, 6, 6, 4), WrapContents = false, AutoScroll = true };
+        var bar = _frameCommands = new PixelPaintFlowPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = PixelTheme.SidebarBg, Padding = new Padding(10, 6, 6, 4), WrapContents = true };
         bar.Paint += (_, e) =>
         {
             using var top = new Pen(PixelTheme.ChromeDivider);
@@ -78,7 +78,6 @@ public sealed partial class MainForm
         _onionCheck.CheckedChanged += (_, _) => UpdateOnionSkin();
         bar.Controls.Add(_onionCheck);
         var fpsLabel = new Label { AutoSize = true, MinimumSize = new Size(0, 30), Margin = new Padding(0, 0, 6, 0), ForeColor = PixelTheme.TextSecondary, TextAlign = ContentAlignment.MiddleLeft };
-        bar.Controls.Add(fpsLabel);
         _fpsControl = new NumericUpDown
         {
             Minimum = 1, Maximum = ProjectFile.MaxFps, Value = 8, Width = 58,
@@ -95,7 +94,7 @@ public sealed partial class MainForm
             RestartPreviewClock();
             SetDirty();
         };
-        bar.Controls.Add(_fpsControl);
+        bar.Controls.Add(FieldPair(fpsLabel, _fpsControl));
         _animationTimer.Interval = AnimationClock.PollIntervalMs(_fps);
         _animationTimer.Tick += (_, _) => AdvancePlayback(_playClock.ElapsedMilliseconds);
         var strip = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(6, 0, 6, 0), BackColor = PixelTheme.ChromeBg };
@@ -229,6 +228,7 @@ public sealed partial class MainForm
         dialog.AcceptButton = ok;
         dialog.CancelButton = cancel;
         PixelTheme.ApplyThemeTree(dialog);
+        DialogLayout.Fixed(dialog);
         if (dialog.ShowDialog(this) == DialogResult.OK && ReferenceEquals(frame, CurrentFrame))
         {
             try { SetCurrentFrameDetails(tag.Text, useProjectRate.Checked ? null : (int)duration.Value); }
@@ -294,6 +294,7 @@ public sealed partial class MainForm
         var cancel = new PixelButton { Text = UiText.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(234, 102), Width = 80, Height = 30 };
         options.Controls.AddRange(new Control[] { label, columns, metadata, ok, cancel }); options.AcceptButton = ok; options.CancelButton = cancel;
         PixelTheme.ApplyThemeTree(options);
+        DialogLayout.Fixed(options);
         if (options.ShowDialog(this) != DialogResult.OK) return;
         using var dialog = new SaveFileDialog { Filter = UiText.SpriteSheetFilter, InitialDirectory = OutputPaths.DirectoryPath(".png", animation: true), FileName = "sprite-sheet.png" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -463,11 +464,11 @@ public sealed partial class MainForm
         window.Show(this);
     }
 
-    private void RefreshLivePreviewPixels()
+    private void RefreshLivePreviewPixels(Rectangle region)
     {
         if (PreviewUsesOtherFrame) return;
-        _previewControl?.Invalidate();
-        _previewWindow?.RefreshPixels();
+        _previewControl?.InvalidatePixels(region);
+        _previewWindow?.RefreshPixels(region);
     }
 
     internal void RefreshLivePreview()

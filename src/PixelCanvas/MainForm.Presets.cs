@@ -27,20 +27,20 @@ public sealed partial class MainForm
             MaximizeBox = false,
             Font = UiText.CreateUiFont(9F),
         };
-        var existing = new PixelComboBox { Left = 156, Top = 14, Width = 316, AccessibleName = UiText.PresetsSavedAccessible };
-        var name = new TextBox { Left = 156, Top = 48, Width = 316, AccessibleName = UiText.PresetsNameAccessible };
-        var format = new PixelComboBox { Left = 156, Top = 82, Width = 172, AccessibleName = UiText.PresetsFormatAccessible };
+        var existing = new PixelComboBox { Left = 190, Top = 14, Width = 282, AccessibleName = UiText.PresetsSavedAccessible };
+        var name = new TextBox { Left = 190, Top = 48, Width = 282, AccessibleName = UiText.PresetsNameAccessible };
+        var format = new PixelComboBox { Left = 190, Top = 82, Width = 282, AccessibleName = UiText.PresetsFormatAccessible };
         format.Items.AddRange(new object[] { UiText.PresetsFormatPng, UiText.PresetsFormatGif, UiText.PresetsFormatSheet });
         format.SelectedIndex = 0;
-        var scale = new NumericUpDown { Left = 156, Top = 116, Width = 130, Minimum = 1, Maximum = 16, Value = _scaleCombo.SelectedIndex >= 0 ? ExportScales[_scaleCombo.SelectedIndex] : 1, AccessibleName = UiText.PresetsScaleAccessible };
-        var fps = new NumericUpDown { Left = 156, Top = 150, Width = 130, Minimum = 1, Maximum = ProjectFile.MaxFps, Value = _fps, AccessibleName = UiText.PresetsFpsAccessible };
-        var columns = new NumericUpDown { Left = 156, Top = 184, Width = 130, Minimum = 1, Maximum = 64, Value = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(_frames.Count))), AccessibleName = UiText.PresetsColumnsAccessible };
-        var directory = new TextBox { Left = 156, Top = 218, Width = 236, AccessibleName = UiText.PresetsDirectoryAccessible };
+        var scale = new NumericUpDown { Left = 190, Top = 116, Width = 130, Minimum = 1, Maximum = 16, Value = _scaleCombo.SelectedIndex >= 0 ? ExportScales[_scaleCombo.SelectedIndex] : 1, AccessibleName = UiText.PresetsScaleAccessible };
+        var fps = new NumericUpDown { Left = 190, Top = 150, Width = 130, Minimum = 1, Maximum = ProjectFile.MaxFps, Value = _fps, AccessibleName = UiText.PresetsFpsAccessible };
+        var columns = new NumericUpDown { Left = 190, Top = 184, Width = 130, Minimum = 1, Maximum = 64, Value = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(_frames.Count))), AccessibleName = UiText.PresetsColumnsAccessible };
+        var directory = new TextBox { Left = 190, Top = 218, Width = 202, AccessibleName = UiText.PresetsDirectoryAccessible };
         var browse = new PixelButton { Text = UiText.PresetsBrowse, Left = 398, Top = 216, Width = 74, Height = 26 };
         browse.Click += (_, _) => { using var picker = new FolderBrowserDialog { Description = UiText.PresetsBrowseDescription }; if (picker.ShowDialog(dialog) == DialogResult.OK) directory.Text = picker.SelectedPath; };
         var labels = UiText.PresetsFormLabels();
-        for (int i = 0; i < labels.Length; i++) dialog.Controls.Add(new Label { Text = labels[i], Left = 12, Top = 18 + i * 34, Width = 140, Height = 25, ForeColor = PixelTheme.TextSecondary });
-        var metadata = new PixelCheckBox { Text = UiText.SpriteSheetMetadata, Left = 156, Top = 253, AutoSize = true, Enabled = false };
+        for (int i = 0; i < labels.Length; i++) dialog.Controls.Add(new Label { Text = labels[i], Left = 12, Top = 18 + i * 34, Width = 174, Height = 25, ForeColor = PixelTheme.TextSecondary });
+        var metadata = new PixelCheckBox { Text = UiText.SpriteSheetMetadata, Left = 190, Top = 253, AutoSize = true, Enabled = false };
         format.SelectedIndexChanged += (_, _) => metadata.Enabled = format.SelectedIndex == 2;
         var save = new PixelButton { Text = UiText.PresetsSave, Left = 12, Top = 301, Width = 108, Height = 32 };
         var delete = new PixelButton { Text = UiText.PresetsDelete, Left = 128, Top = 301, Width = 108, Height = 32 };
@@ -74,6 +74,7 @@ public sealed partial class MainForm
         dialog.Controls.AddRange(new Control[] { existing, name, format, scale, fps, columns, directory, browse, metadata, save, delete, export, close });
         dialog.CancelButton = close;
         PixelTheme.ApplyThemeTree(dialog);
+        DialogLayout.Fixed(dialog);
         try { LoadList(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException) { MessageBox.Show(this, UiText.PresetsLoadFailed(ex.Message), UiText.PresetsTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
         dialog.ShowDialog(this);
     }

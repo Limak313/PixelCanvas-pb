@@ -31,7 +31,7 @@ function Resolve-PackageBase([string]$mode) {
 
 $appProject = Join-Path $projectRoot 'src\PixelCanvas\PixelCanvas.csproj'
 $serverProject = Join-Path $projectRoot 'src\PixelCanvas.Mcp\PixelCanvas.Mcp.csproj'
-$appFiles = @('PixelCanvas.exe', 'PixelCanvas.dll', 'PixelCanvas.deps.json', 'PixelCanvas.runtimeconfig.json', 'PixelCanvas.Core.dll')
+$appFiles = @('Microsoft.ML.OnnxRuntime.dll', 'System.Numerics.Tensors.dll', 'PixelCanvas.exe', 'PixelCanvas.dll', 'PixelCanvas.deps.json', 'PixelCanvas.runtimeconfig.json', 'PixelCanvas.Core.dll')
 $serverFiles = @('PixelCanvas.Mcp.exe', 'PixelCanvas.Mcp.dll', 'PixelCanvas.Mcp.deps.json', 'PixelCanvas.Mcp.runtimeconfig.json', 'PixelCanvas.Core.dll', 'PixelCanvas.exe', 'PixelCanvas.dll', 'PixelCanvas.deps.json', 'PixelCanvas.runtimeconfig.json')
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -97,6 +97,11 @@ function New-PluginPackage {
     $pluginApp = Join-Path $stagedPluginDir 'app'
     $pluginServer = Join-Path $stagedPluginDir 'server'
     New-Item -ItemType Directory -Path $pluginApp, $pluginServer -Force | Out-Null
+    foreach ($arch in @('win-x64','win-arm64')) {
+        $native = "runtimes\$arch\native"
+        $target = New-Item -ItemType Directory -Force -Path (Join-Path $pluginApp $native)
+        Copy-Item -Path (Join-Path $pluginBuildRoot "bin\PixelCanvas\release\$native\*.dll") -Destination $target.FullName -Force
+    }
     foreach ($name in $appFiles) {
         Copy-Item -LiteralPath (Join-Path $pluginBuildRoot "bin\PixelCanvas\release\$name") -Destination $pluginApp -Force
     }

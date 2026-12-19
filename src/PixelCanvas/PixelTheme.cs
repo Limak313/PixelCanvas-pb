@@ -53,6 +53,7 @@ internal static class PixelTheme
     // ---------- 文字层级 ----------
     internal static readonly Color TextPrimary = Color.FromArgb(236, 241, 249);
     internal static readonly Color TextSecondary = Color.FromArgb(164, 178, 202);
+    internal static readonly Color TextDisabled = Color.FromArgb(148, 161, 184);
     internal static readonly Color TextMuted = Color.FromArgb(116, 129, 154);
 
     // ---------- Win32 DWM 深色标题栏 & 深色滚动条 ----------
@@ -226,7 +227,13 @@ internal static class PixelTheme
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = e.Item.Enabled ? TextPrimary : TextMuted;
+            if (!e.Item.Enabled)
+            {
+                // 默认渲染器会将禁用项替换为系统灰色，在深色菜单上过暗。
+                TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, TextDisabled, e.TextFormat);
+                return;
+            }
+            e.TextColor = TextPrimary;
             base.OnRenderItemText(e);
         }
 
@@ -248,11 +255,13 @@ internal static class PixelTheme
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
-            var box = new Rectangle(e.ImageRectangle.X + 2, e.ImageRectangle.Y + 2, 10, 10);
+            var area = e.ImageRectangle;
+            int side = Math.Max(1, Math.Min(area.Width, area.Height) * 2 / 3);
+            var box = new Rectangle(area.X + (area.Width - side) / 2, area.Y + (area.Height - side) / 2, side, side);
             using var fill = new SolidBrush(Accent);
             e.Graphics.FillRectangle(fill, box);
             using var inner = new SolidBrush(AccentBright);
-            e.Graphics.FillRectangle(inner, box.X + 2, box.Y + 2, 4, 4);
+            e.Graphics.FillRectangle(inner, Rectangle.Inflate(box, -side / 4, -side / 4));
         }
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)

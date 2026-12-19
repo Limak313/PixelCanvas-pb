@@ -71,6 +71,11 @@ public sealed partial class MainForm
 
     internal bool OpenProjectFromPath(string path, bool confirmDiscard = true, bool showErrors = true)
     {
+        if (ActorProject.IsActor(path))
+        {
+            try { new ActorStudio(path).Show(this); return true; }
+            catch (Exception e) { if (showErrors) MessageBox.Show(this, e.Message); return false; }
+        }
         if (confirmDiscard && _dirty)
         {
             var choice = MessageBox.Show(this, UiText.UnsavedChangesPrompt, UiText.OpenProjectTitle,

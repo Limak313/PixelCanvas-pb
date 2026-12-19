@@ -24,7 +24,7 @@ internal static class UndoJournal
 
     // Entry pixel arrays are immutable history snapshots. Copy stack membership on the UI thread.
     internal static LayerStacks[][] Capture(IReadOnlyList<AnimationFrame> frames) => frames.Select(frame => frame.Layers.Select(layer =>
-        new LayerStacks(layer.History.UndoEntries().TakeLast(MaxUndoEntries).ToArray(), layer.History.RedoEntries().TakeLast(MaxRedoEntries).ToArray())).ToArray()).ToArray();
+        new LayerStacks(layer.History.UndoEntries(MaxUndoEntries), layer.History.RedoEntries(MaxRedoEntries))).ToArray()).ToArray();
 
     internal static void Save(string path, IReadOnlyList<AnimationFrame> frames, Guid? generation = null)
     {

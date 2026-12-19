@@ -153,7 +153,7 @@ public sealed partial class MainForm
         for (int i = 0; i < _recentProjects.Count; i++)
         {
             string projectPath = _recentProjects[i];
-            var item = new ToolStripMenuItem(RecentProjects.FormatMenuLabel(i, projectPath, _recentProjects))
+            var item = new ToolStripMenuItem(PopupLayout.RecentLabel(i, _recentProjects, _recentMenu.Font, Screen.GetWorkingArea(_recentButton).Width))
             {
                 ToolTipText = projectPath,
                 Tag = projectPath,

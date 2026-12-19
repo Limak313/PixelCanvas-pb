@@ -9,7 +9,7 @@
 
 **在 Windows 上画出像素世界，逐帧赋予它动感，再导出 GIF 或游戏精灵表。**
 
-[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [拆解动画](#月海列车) · [选择导出格式](#选择导出格式) · [接入 MCP](docs/MCP.md) · [从源码运行](#从源码运行)
+[下载 Windows 版](https://github.com/Limak313/PixelCanvas-pb/releases/latest) · [拆解动画](#月海列车) · [选择导出格式](#选择导出格式) · [角色工作台（源码版）](docs/Actors.md) · [接入 MCP](docs/MCP.md) · [从源码运行](#从源码运行)
 
 <p align="center">
   <img src="docs/images/demo.gif" width="448" alt="樱花飘过石桥，红色列车驶过月光下的海湾，暖黄车窗倒映在水里">

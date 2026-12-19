@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace PixelCanvas;
 
 /// <summary>绘制算法（纯数据操作，与界面无关）：画笔 / 橡皮 / 油漆桶 + 镜像对称。</summary>
@@ -41,6 +43,42 @@ public static class PaintOps
         int startColor, int endColor, bool mirrorH, bool mirrorV)
     {
         int width = grid.Width, height = grid.Height;
+        int ColorAt(double t)
+        {
+            int Blend(int shift)
+            {
+                int a = (int)((uint)startColor >> shift) & 255, b = (int)((uint)endColor >> shift) & 255;
+                return (int)Math.Round(a + (b - a) * t, MidpointRounding.AwayFromZero);
+            }
+            return (Blend(24) << 24) | (Blend(16) << 16) | (Blend(8) << 8) | Blend(0);
+        }
+
+        // 单起点没有镜像竞争，无需复制原图或为每个像素记录最近距离。
+        if (!mirrorH && !mirrorV && grid.InBounds(x0, y0))
+        {
+            double dx = x1 - x0, dy = y1 - y0, length = dx * dx + dy * dy;
+            if (length == 0 || startColor == endColor)
+                return FillOne(grid, x0, y0, grid.Get(x0, y0), startColor);
+
+            bool painted = false;
+            VisitRuns(grid, x0, y0, PaintRow);
+            return painted;
+
+            // 一次拖动就可能处理数百万像素，首笔即使用优化后的行循环。
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+            void PaintRow(int y, int left, int right)
+            {
+                double vertical = (y - y0) * dy;
+                int row = y * width;
+                for (int x = left; x <= right; x++)
+                {
+                    int color = ColorAt(Math.Clamp(((x - x0) * dx + vertical) / length, 0, 1));
+                    painted |= grid.RawPixels[row + x] != color;
+                    grid.RawPixels[row + x] = color;
+                }
+            }
+        }
+
         int[] original = grid.Snapshot();
         var visited = new bool[original.Length];
         var bestDistance = new int[original.Length];
@@ -70,13 +108,7 @@ public static class PaintOps
                 {
                     bestDistance[index] = distance;
                     double t = lengthSquared == 0 ? 0 : Math.Clamp(((x - sx) * vx + (y - sy) * vy) / lengthSquared, 0, 1);
-                    int Blend(int shift)
-                    {
-                        int a = (int)((uint)startColor >> shift) & 255, b = (int)((uint)endColor >> shift) & 255;
-                        return (int)Math.Round(a + (b - a) * t, MidpointRounding.AwayFromZero);
-                    }
-                    int color = (Blend(24) << 24) | (Blend(16) << 16) | (Blend(8) << 8) | Blend(0);
-                    grid.Set(x, y, color);
+                    grid.Set(x, y, ColorAt(t));
                 }
                 void Visit(int nx, int ny)
                 {
@@ -219,22 +251,126 @@ public static class PaintOps
     /// 每个被覆盖格子按镜像规则同时作用于对称位置。返回是否有像素变化。
     /// </summary>
     public static bool ApplyBrush(PixelGrid grid, int cx, int cy, int size, int argb, bool mirrorH, bool mirrorV)
+        => ApplyBrush(grid, cx, cy, size, argb, mirrorH, mirrorV, null);
+
+    // Bresenham 在一段内的 X、Y 均单调。方笔覆盖同一行的连续印记可以合成一个区间。
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static bool PaintSegment(PixelGrid grid, (int X, int Y) from, (int X, int Y) to,
+        int size, int argb, bool mirrorH, bool mirrorV, StrokeSnapshot? stroke)
+    {
+        int x = from.X, y = from.Y;
+        int dx = Math.Abs(to.X - x), dy = Math.Abs(to.Y - y);
+        int sx = x < to.X ? 1 : -1, sy = y < to.Y ? 1 : -1;
+        int err = dx - dy;
+        bool changed = false;
+        // 限制栈空间。短距离、细笔和超长跨行跳跃仍走逐点路径。
+        bool merge = stroke is not null && size is >= 8 and <= MaxBrushSize && Math.Max(dx, dy) >= 4 && dy < 256;
+        Span<(int First, int Last)> rows = stackalloc (int, int)[merge ? dy + 1 : 0];
+        int top = Math.Min(from.Y, to.Y);
+        int firstX = x;
+        while (true)
+        {
+            if (!merge) changed |= ApplyBrush(grid, x, y, size, argb, mirrorH, mirrorV, stroke);
+            int twice = 2 * err;
+            bool end = x == to.X && y == to.Y;
+            bool nextRow = twice < dx;
+            if (merge && (end || nextRow)) rows[y - top] = (firstX, x);
+            if (end) break;
+            if (twice > -dy) { err -= dy; x += sx; }
+            if (nextRow) { err += dx; y += sy; firstX = x; }
+        }
+        if (!merge) return changed;
+
+        var pixels = grid.RawPixels;
+        for (int row = 0; row < dy + size && top + row < grid.Height; row++)
+        {
+            int lo = Math.Max(0, row - size + 1), hi = Math.Min(dy, row);
+            int a = rows[sy > 0 ? lo : hi].First, b = rows[sy > 0 ? hi : lo].Last;
+            int left = Math.Min(a, b), right = Math.Min(grid.Width, Math.Max(a, b) + size);
+            int offset = (top + row) * grid.Width;
+            int width = right - left;
+            changed |= WriteRun(pixels, offset + left, width, argb, stroke!);
+            if (mirrorH) changed |= WriteRun(pixels, offset + grid.Width - right, width, argb, stroke!);
+            if (!mirrorV) continue;
+            offset = (grid.Height - 1 - top - row) * grid.Width;
+            changed |= WriteRun(pixels, offset + left, width, argb, stroke!);
+            if (mirrorH) changed |= WriteRun(pixels, offset + grid.Width - right, width, argb, stroke!);
+        }
+        return changed;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool WriteRun(int[] pixels, int offset, int width, int color, StrokeSnapshot stroke)
+    {
+        var run = pixels.AsSpan(offset, width);
+        if (!run.ContainsAnyExcept(color)) return false;
+        stroke.RecordRun(pixels, offset, width);
+        run.Fill(color);
+        return true;
+    }
+
+    internal static bool ApplyBrush(PixelGrid grid, int cx, int cy, int size, int argb, bool mirrorH, bool mirrorV,
+        StrokeSnapshot? stroke)
+    {
+        if (size != 1 || mirrorH || mirrorV)
+            return ApplyBrushArea(grid, cx, cy, size, argb, mirrorH, mirrorV, stroke);
+
+        if (!grid.InBounds(cx, cy)) return false;
+        int index = cy * grid.Width + cx;
+        var pixels = grid.RawPixels;
+        if (pixels[index] == argb) return false;
+        stroke?.Record(pixels, index);
+        pixels[index] = argb;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool ApplyBrushArea(PixelGrid grid, int cx, int cy, int size, int argb, bool mirrorH, bool mirrorV,
+        StrokeSnapshot? stroke)
     {
         bool changed = false;
+        var pixels = grid.RawPixels;
+        if (stroke is not null && size is >= 8 and <= MaxBrushSize)
+        {
+            int left = Math.Max(cx, 0), right = Math.Min(cx + size, grid.Width);
+            if (left >= right) return false;
+            int width = right - left;
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+            void PaintRun(int x, int y)
+            {
+                int offset = y * grid.Width + x;
+                changed |= WriteRun(pixels, offset, width, argb, stroke);
+            }
+            for (int y = Math.Max(cy, 0); y < Math.Min(cy + size, grid.Height); y++)
+            {
+                PaintRun(left, y);
+                if (mirrorH) PaintRun(grid.Width - right, y);
+                if (mirrorV) PaintRun(left, grid.Height - 1 - y);
+                if (mirrorH && mirrorV) PaintRun(grid.Width - right, grid.Height - 1 - y);
+            }
+            return changed;
+        }
+
+        void Paint(int x, int y)
+        {
+            int index = y * grid.Width + x;
+            if (pixels[index] == argb) return;
+            stroke?.Record(pixels, index);
+            pixels[index] = argb;
+            changed = true;
+        }
+
         for (int dy = 0; dy < size; dy++)
         {
             for (int dx = 0; dx < size; dx++)
             {
                 int px = cx + dx, py = cy + dy;
-                if (!grid.InBounds(px, py)) continue;      // 越界部分忽略
-                foreach (var (mx, my) in MirrorPoints(grid, px, py, mirrorH, mirrorV))
-                {
-                    if (grid.Get(mx, my) != argb)
-                    {
-                        grid.Set(mx, my, argb);
-                        changed = true;
-                    }
-                }
+                if (!grid.InBounds(px, py)) continue;
+                // 热路径直接写入镜像点。对称轴上的重复点由同色检查去重。
+                Paint(px, py);
+                if (mirrorH) Paint(grid.Width - 1 - px, py);
+                if (mirrorV) Paint(px, grid.Height - 1 - py);
+                if (mirrorH && mirrorV) Paint(grid.Width - 1 - px, grid.Height - 1 - py);
             }
         }
         return changed;
@@ -261,35 +397,51 @@ public static class PaintOps
         return changed;
     }
 
-    /// <summary>单起点 BFS 泛洪：把与 original 相同的 4 连通区域改为 argb。</summary>
     private static bool FillOne(PixelGrid grid, int x, int y, int original, int argb)
     {
-        if (original == argb) return false;                 // 目标颜色与被填充颜色相同：不执行
-        var visited = new bool[grid.Width * grid.Height];
-        var queue = new Queue<(int X, int Y)>();
-        queue.Enqueue((x, y));
-        visited[y * grid.Width + x] = true;
-        bool changed = false;
+        // 前一个镜像起点可能已经填完整个连通区域。
+        if (original == argb || grid.Get(x, y) != original) return false;
+        VisitRuns(grid, x, y, (row, left, right) =>
+            grid.RawPixels.AsSpan(row * grid.Width + left, right - left + 1).Fill(argb));
+        return true;
+    }
 
-        while (queue.Count > 0)
+    /// <summary>按水平连续段遍历四连通区域。渐变可能写回原色，不能用颜色代替访问标记。</summary>
+    private static void VisitRuns(PixelGrid grid, int x, int y, Action<int, int, int> paint)
+    {
+        int width = grid.Width, target = grid.Get(x, y);
+        var pixels = grid.RawPixels;
+        if (!pixels.AsSpan().ContainsAnyExcept(target))
         {
-            var (cx, cy) = queue.Dequeue();
-            grid.Set(cx, cy, argb);
-            changed = true;
-            TryVisit(cx + 1, cy);
-            TryVisit(cx - 1, cy);
-            TryVisit(cx, cy + 1);
-            TryVisit(cx, cy - 1);
+            for (int row = 0; row < grid.Height; row++) paint(row, 0, width - 1);
+            return;
         }
-        return changed;
 
-        void TryVisit(int px, int py)
+        var visited = new bool[pixels.Length];
+        var queue = new Queue<(int Row, int Left, int Right)>();
+        Scan(y, x, x);
+        while (queue.TryDequeue(out var run))
         {
-            if (!grid.InBounds(px, py)) return;
-            int idx = py * grid.Width + px;
-            if (visited[idx] || grid.Get(px, py) != original) return;
-            visited[idx] = true;
-            queue.Enqueue((px, py));
+            if (run.Row > 0) Scan(run.Row - 1, run.Left, run.Right);
+            if (run.Row + 1 < grid.Height) Scan(run.Row + 1, run.Left, run.Right);
+        }
+
+        // 不规则边界会产生大量短段，避免前几笔在未优化的扫描循环中阻塞。
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        void Scan(int row, int from, int to)
+        {
+            int offset = row * width;
+            bool Available(int col) => !visited[offset + col] && pixels[offset + col] == target;
+            for (int col = from; col <= to; col++)
+            {
+                if (!Available(col)) continue;
+                int left = col;
+                while (left > 0 && Available(left - 1)) left--;
+                while (col + 1 < width && Available(col + 1)) col++;
+                visited.AsSpan(offset + left, col - left + 1).Fill(true);
+                paint(row, left, col);
+                queue.Enqueue((row, left, col));
+            }
         }
     }
 }

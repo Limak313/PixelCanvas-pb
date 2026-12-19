@@ -2,8 +2,124 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 
 namespace PixelCanvas;
+
+// PAINTSTRUCT。BeginPaint 返回的 DC 已包含系统裁剪区，必须与 EndPaint 成对使用。
+[StructLayout(LayoutKind.Sequential)]
+internal struct WindowPaint
+{
+    private nint _dc;
+    private int _erase, _left, _top, _right, _bottom, _restore, _update;
+    private long _reserved0, _reserved1, _reserved2, _reserved3;
+
+    internal readonly Rectangle Bounds => Rectangle.FromLTRB(_left, _top, _right, _bottom);
+
+    [DllImport("user32.dll")]
+    internal static extern nint BeginPaint(nint window, out WindowPaint info);
+
+    [DllImport("user32.dll")]
+    internal static extern bool EndPaint(nint window, in WindowPaint info);
+}
+
+internal abstract class PixelFlatButton : Button
+{
+    protected override void WndProc(ref Message m)
+    {
+        const int WmNcPaint = 0x0085;
+        // 窗口恢复会给每个按钮发送非客户区绘制消息。无非客户区时，边框和焦点框均由客户区绘制。
+        if (m.Msg == WmNcPaint && FlatStyle == FlatStyle.Flat && ClientSize == Size)
+        {
+            m.Result = 0;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+}
+
+// 调色板会同时重绘几十个纯色色块。交互状态仍由 WinForms 绘制。
+internal sealed class PaletteSwatch : PixelFlatButton
+{
+    private bool _hovered;
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hovered = true;
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hovered = false;
+        base.OnMouseLeave(e);
+    }
+
+    private bool CanPaintSolid(int border, Color edge) =>
+        !_hovered && Enabled && !Focused && !Capture && !IsDefault && !SystemInformation.HighContrast &&
+        FlatStyle == FlatStyle.Flat && Text.Length == 0 && Image is null && BackgroundImage is null &&
+        edge.A == 255 && BackColor.A == 255 && border > 0 && border * 2 < Math.Min(Width, Height);
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WmPaint = 0x000F;
+        if (m.Msg == WmPaint && m.WParam == 0 && ClientSize == Size &&
+            Width <= 128 && Height <= 128 && CanPaintSolid(FlatAppearance.BorderSize, FlatAppearance.BorderColor) &&
+            TryPaintSwatch(m.HWnd))
+        {
+            m.Result = 0;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private bool TryPaintSwatch(nint window)
+    {
+        var dc = WindowPaint.BeginPaint(window, out var info);
+        if (dc == 0) return false;
+        try
+        {
+            var area = info.Bounds;
+            if (area.Width <= 0 || area.Height <= 0) return true;
+
+            // 恢复时几十个小色块共用池中的临时像素行，单次提交边框和填充，不缓存选中色。
+            int w = Width, h = Height, border = FlatAppearance.BorderSize;
+            var tile = System.Buffers.ArrayPool<int>.Shared.Rent(w * h);
+            try
+            {
+                var pixels = tile.AsSpan(0, w * h);
+                pixels.Fill(FlatAppearance.BorderColor.ToArgb());
+                int color = BackColor.ToArgb();
+                for (int y = border; y < h - border; y++)
+                    pixels.Slice(y * w + border, w - 2 * border).Fill(color);
+                if (CanvasScanlines.Submit(dc, ClientRectangle, tile)) return true;
+            }
+            finally { System.Buffers.ArrayPool<int>.Shared.Return(tile); }
+
+            using var graphics = Graphics.FromHdc(dc);
+            using var args = new PaintEventArgs(graphics, area);
+            OnPaint(args);
+            return true;
+        }
+        finally { WindowPaint.EndPaint(window, in info); }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        int border = FlatAppearance.BorderSize;
+        Color edge = FlatAppearance.BorderColor;
+        if (!CanPaintSolid(border, edge))
+        {
+            base.OnPaint(e);
+            return;
+        }
+
+        using var frame = new SolidBrush(edge);
+        using var fill = new SolidBrush(BackColor);
+        e.Graphics.FillRectangle(frame, ClientRectangle);
+        e.Graphics.FillRectangle(fill, Rectangle.Inflate(ClientRectangle, -border, -border));
+    }
+}
 
 internal enum PixelButtonTone
 {
@@ -15,12 +131,102 @@ internal enum PixelButtonTone
 }
 
 /// <summary>像素键帽风自绘按钮：1px 像素切角、顶部微高光、按下微沉与激活指示条。</summary>
-internal sealed class PixelButton : Button
+internal sealed class PixelButton : PixelFlatButton
 {
     private bool _hovered;
     private bool _pressed;
     private bool _active;
     private PixelButtonTone _tone = PixelButtonTone.Default;
+
+    // 仅复用小型纯文字按钮最后一次完整屏幕绘制。屏幕字体栅格化可能与离屏绘制不同。
+    private readonly record struct FaceKey(Size Size, int Dpi, string Text, Font Font, Color Background,
+        PixelButtonTone Tone, bool Active);
+    private FaceKey _faceKey;
+    private int[]? _face;
+    private bool _captureFace;
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _face = null;
+        _faceKey = default;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void OnSystemColorsChanged(EventArgs e)
+    {
+        _face = null;
+        base.OnSystemColorsChanged(e);
+    }
+
+    [DllImport("gdi32.dll")]
+    private static extern bool BitBlt(nint target, int x, int y, int w, int h, nint source, int sx, int sy, uint op);
+
+    private FaceKey CurrentFace =>
+        new(ClientSize, DeviceDpi, Text, Font, Parent?.BackColor ?? PixelTheme.SidebarBg, _tone, _active);
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WmPaint = 0x000F, WmSettingChange = 0x001A, WmThemeChanged = 0x031A;
+        if (m.Msg is WmSettingChange or WmThemeChanged) _face = null;
+        if (m.Msg == WmPaint && m.WParam == 0 && !_hovered && !_pressed && Enabled &&
+            !Focused && !Capture && Image is null && BackgroundImage is null &&
+            Width is >= 4 and <= 256 && Height is >= 4 and <= 64 && ClientSize == Size &&
+            !SystemInformation.HighContrast)
+        {
+            if (_face is not null && _faceKey == CurrentFace && TryPaintFace(m.HWnd, _face))
+            {
+                m.Result = 0;
+                return;
+            }
+            _captureFace = true;
+            try { base.WndProc(ref m); }
+            finally { _captureFace = false; }
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private void CaptureFace(Graphics graphics)
+    {
+        const uint SrcCopy = 0x00CC0020;
+        using var image = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(image))
+        {
+            var src = graphics.GetHdc();
+            try
+            {
+                var dst = g.GetHdc();
+                try { if (!BitBlt(dst, 0, 0, Width, Height, src, 0, 0, SrcCopy)) return; }
+                finally { g.ReleaseHdc(dst); }
+            }
+            finally { graphics.ReleaseHdc(src); }
+        }
+        var data = image.LockBits(ClientRectangle, System.Drawing.Imaging.ImageLockMode.ReadOnly, image.PixelFormat);
+        try
+        {
+            var pixels = new int[Width * Height];
+            Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
+            _face = pixels;
+            _faceKey = CurrentFace;
+        }
+        finally { image.UnlockBits(data); }
+    }
+
+    private bool TryPaintFace(nint window, int[] pixels)
+    {
+        var dc = WindowPaint.BeginPaint(window, out var info);
+        if (dc == 0) return false;
+        try
+        {
+            if (info.Bounds.IsEmpty || CanvasScanlines.Submit(dc, ClientRectangle, pixels)) return true;
+            using var graphics = Graphics.FromHdc(dc);
+            using var args = new PaintEventArgs(graphics, info.Bounds);
+            OnPaint(args);
+            return true;
+        }
+        finally { WindowPaint.EndPaint(window, in info); }
+    }
+
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Active
@@ -40,6 +246,7 @@ internal sealed class PixelButton : Button
     {
         FlatStyle = FlatStyle.Flat;
         UseVisualStyleBackColor = false;
+        SetStyle(ControlStyles.Opaque, true); // OnPaint 已完整清底，包括切角。
         DoubleBuffered = true;
         Cursor = Cursors.Hand;
         ForeColor = PixelTheme.TextPrimary;
@@ -108,12 +315,18 @@ internal sealed class PixelButton : Button
             if (Text.Length > 1) flags |= TextFormatFlags.EndEllipsis;
             TextRenderer.DrawText(g, Text, Font, textRect, textColor, flags);
         }
+        if (_captureFace && pevent.ClipRectangle == ClientRectangle)
+        {
+            // 此时 WinForms 双缓冲已绘制完成。读取失败时仍正常提交本次绘制。
+            try { CaptureFace(g); }
+            catch (ExternalException) { _face = null; }
+        }
     }
 
     private (Color Bg, Color Border, Color? Highlight, Color? Shadow, Color Text) ResolveColors()
     {
         if (!Enabled)
-            return (PixelTheme.ControlDisabledBg, PixelTheme.ChromeDivider, null, null, PixelTheme.TextMuted);
+            return (PixelTheme.ControlDisabledBg, PixelTheme.ChromeDivider, null, null, PixelTheme.TextDisabled);
 
         if (_active)
         {
@@ -171,6 +384,7 @@ internal sealed class PixelGroupBox : GroupBox
 
     internal PixelGroupBox()
     {
+        SetStyle(ControlStyles.Opaque, true); // OnPaint 已完整清底，包括切角。
         DoubleBuffered = true;
         BackColor = PixelTheme.CardBg;
         ForeColor = PixelTheme.TextPrimary;
@@ -191,8 +405,8 @@ internal sealed class PixelGroupBox : GroupBox
         using (var bg = new SolidBrush(PixelTheme.CardBg))
             g.FillRectangle(bg, 1, 1, Width - 2, Height - 2);
 
-        // 顶部柔和标题条底色，让结构层次一目了然（上限 26px 避免遮挡固定布局的首行子控件）
-        int headerHeight = Math.Min(Height - 2, Math.Clamp(Font.Height + 4, 21, 26));
+        // 顶部柔和标题条底色，让结构层次一目了然
+        int headerHeight = Math.Min(Height - 2, Math.Max(21, Font.Height + 3));
         using (var headerBrush = new SolidBrush(Color.FromArgb(43, 50, 68)))
             g.FillRectangle(headerBrush, 1, 1, Width - 2, headerHeight);
         using (var sep = new Pen(PixelTheme.ChromeDivider))
@@ -216,19 +430,20 @@ internal sealed class PixelGroupBox : GroupBox
 /// <summary>暗色像素风下拉框：彻底替代刺眼的白底系统 ComboBox，保持 ComboBox 类型完全兼容。</summary>
 internal sealed class PixelComboBox : ComboBox
 {
-    private const int WmPaint = 0x000F;
-    private const int WmPrint = 0x0317;
-    private const int WmPrintClient = 0x0318;
     private bool _hovered;
 
     internal PixelComboBox()
     {
+        // 折叠区只绘制一次，展开列表仍走原生 OwnerDrawFixed。
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.Opaque | ControlStyles.ResizeRedraw, true);
         DropDownStyle = ComboBoxStyle.DropDownList;
         DrawMode = DrawMode.OwnerDrawFixed;
         FlatStyle = FlatStyle.Flat;
         BackColor = PixelTheme.InputBg;
         ForeColor = PixelTheme.TextPrimary;
         ItemHeight = 22;
+        DropDown += (_, _) => PopupLayout.FitList(this);
     }
 
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
@@ -250,7 +465,7 @@ internal sealed class PixelComboBox : ComboBox
 
         bool selected = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
         Color bg = selected ? PixelTheme.AccentBg : PixelTheme.InputBg;
-        Color fg = Enabled ? (selected ? Color.White : PixelTheme.TextPrimary) : PixelTheme.TextMuted;
+        Color fg = Enabled ? (selected ? Color.White : PixelTheme.TextPrimary) : PixelTheme.TextDisabled;
 
         using (var fill = new SolidBrush(bg))
             e.Graphics.FillRectangle(fill, e.Bounds);
@@ -259,27 +474,26 @@ internal sealed class PixelComboBox : ComboBox
             PixelTheme.DrawPixelFrame(e.Graphics, e.Bounds, PixelTheme.Accent);
 
         string text = GetItemText(Items[e.Index]) ?? "";
-        var textRect = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 10), e.Bounds.Height);
+        int pad = PopupLayout.PaddingFor(Font);
+        var textRect = Rectangle.Inflate(e.Bounds, -pad, 0);
         TextRenderer.DrawText(e.Graphics, text, Font, textRect, fg,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
-    protected override void WndProc(ref Message m)
+    protected override void OnPaint(PaintEventArgs e)
     {
-        base.WndProc(ref m);
-        if (m.Msg == WmPaint)
-        {
-            using var g = Graphics.FromHwnd(Handle);
-            PaintComboChrome(g);
-        }
-        else if ((m.Msg == WmPrint || m.Msg == WmPrintClient) && m.WParam != IntPtr.Zero)
-        {
-            using var g = Graphics.FromHdc(m.WParam);
-            PaintComboChrome(g);
-        }
+        if (Width == 0 || Height == 0) return;
+        // 边框和箭头合并提交。文字仍在目标设备上绘制，保持原有字形抗锯齿。
+        using var buffer = BufferedGraphicsManager.Current.Allocate(e.Graphics, ClientRectangle);
+        int arrowLeft = PaintComboChrome(buffer.Graphics);
+        buffer.Render();
+        string text = SelectedIndex >= 0 && SelectedIndex < Items.Count ? (GetItemText(Items[SelectedIndex]) ?? "") : "";
+        var textRect = new Rectangle(7, 1, Math.Max(1, arrowLeft - 9), Math.Max(1, Height - 2));
+        TextRenderer.DrawText(e.Graphics, text, Font, textRect, Enabled ? PixelTheme.TextPrimary : PixelTheme.TextDisabled,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
-    private void PaintComboChrome(Graphics g)
+    private int PaintComboChrome(Graphics g)
     {
         g.SmoothingMode = SmoothingMode.None;
         g.PixelOffsetMode = PixelOffsetMode.None;
@@ -292,7 +506,7 @@ internal sealed class PixelComboBox : ComboBox
         PixelTheme.DrawPixelFrame(g, rect, border);
 
         // 右侧下拉按钮槽
-        int arrowWidth = 22;
+        int arrowWidth = Math.Min(Width / 3, Math.Max(14, Font.Height));
         var arrowArea = new Rectangle(Math.Max(1, Width - arrowWidth - 1), 1, Math.Min(arrowWidth, Math.Max(1, Width - 2)), Math.Max(1, Height - 2));
         using (var arrowBg = new SolidBrush(_hovered || DroppedDown ? PixelTheme.ControlHover : PixelTheme.ControlBg))
             g.FillRectangle(arrowBg, arrowArea);
@@ -301,19 +515,15 @@ internal sealed class PixelComboBox : ComboBox
 
         // 像素阶梯倒三角箭头 (7px -> 5px -> 3px -> 1px)
         int cx = arrowArea.Left + arrowArea.Width / 2;
-        int cy = arrowArea.Top + arrowArea.Height / 2 - 2;
+        int unit = Math.Max(1, arrowArea.Width / 12);
+        int cy = arrowArea.Top + arrowArea.Height / 2 - 2 * unit;
         using (var arrowBrush = new SolidBrush(Enabled ? PixelTheme.AccentBright : PixelTheme.TextMuted))
         {
-            g.FillRectangle(arrowBrush, cx - 3, cy, 7, 1);
-            g.FillRectangle(arrowBrush, cx - 2, cy + 1, 5, 1);
-            g.FillRectangle(arrowBrush, cx - 1, cy + 2, 3, 1);
-            g.FillRectangle(arrowBrush, cx, cy + 3, 1, 1);
+            for (int row = 0; row < 4; row++)
+                g.FillRectangle(arrowBrush, cx - (3 - row) * unit, cy + row * unit, (7 - 2 * row) * unit, unit);
         }
 
-        string text = SelectedIndex >= 0 && SelectedIndex < Items.Count ? (GetItemText(Items[SelectedIndex]) ?? "") : "";
-        var textRect = new Rectangle(7, 1, Math.Max(1, arrowArea.Left - 9), Math.Max(1, Height - 2));
-        TextRenderer.DrawText(g, text, Font, textRect, Enabled ? PixelTheme.TextPrimary : PixelTheme.TextMuted,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        return arrowArea.Left;
     }
 }
 
@@ -324,6 +534,7 @@ internal sealed class PixelCheckBox : CheckBox
 
     internal PixelCheckBox()
     {
+        SetStyle(ControlStyles.Opaque, true); // OnPaint 已完整清底，包括切角。
         DoubleBuffered = true;
         Cursor = Cursors.Hand;
         ForeColor = PixelTheme.TextPrimary;
@@ -362,7 +573,7 @@ internal sealed class PixelCheckBox : CheckBox
         }
 
         var textRect = new Rectangle(box.Right + 6, 0, Math.Max(1, Width - box.Right - 6), Height);
-        TextRenderer.DrawText(g, Text, Font, textRect, Enabled ? ForeColor : PixelTheme.TextMuted,
+        TextRenderer.DrawText(g, Text, Font, textRect, Enabled ? ForeColor : PixelTheme.TextDisabled,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 }
@@ -526,7 +737,7 @@ internal enum PixelToggleEdge
 /// <summary>
 /// 镶嵌在左/右/下边栏框线内的 14px 纤薄像素折叠条：展开时融于各自框体，收起时面板收缩为该细条，绝不遮挡画布。
 /// </summary>
-internal sealed class PixelEdgeToggle : Button
+internal sealed class PixelEdgeToggle : PixelFlatButton
 {
     private readonly PixelToggleEdge _edge;
     private bool _panelVisible = true;
@@ -546,6 +757,7 @@ internal sealed class PixelEdgeToggle : Button
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         UseVisualStyleBackColor = false;
+        SetStyle(ControlStyles.Opaque, true); // OnPaint 已完整清底，包括切角。
         DoubleBuffered = true;
         Cursor = Cursors.Hand;
         TabStop = true;
@@ -773,4 +985,15 @@ internal sealed class SidebarWheelFilter : IMessageFilter
         }
         return false;
     }
+}
+
+// 仅自绘面板使用缓冲，避免背景和装饰分别直接写入窗口。
+internal sealed class PixelPaintPanel : Panel
+{
+    public PixelPaintPanel() => DoubleBuffered = true;
+}
+
+internal sealed class PixelPaintFlowPanel : FlowLayoutPanel
+{
+    public PixelPaintFlowPanel() => DoubleBuffered = true;
 }

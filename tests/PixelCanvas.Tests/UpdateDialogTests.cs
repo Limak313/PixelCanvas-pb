@@ -5,6 +5,31 @@ namespace PixelCanvas.Tests;
 
 public class UpdateDialogTests
 {
+    [Theory]
+    [InlineData(UiLanguage.En)]
+    [InlineData(UiLanguage.ZhCn)]
+    public void CompactUpdateKeepsActionsVisible(UiLanguage language) => UiTestSupport.RunInSta(() =>
+    {
+        var previous = UiText.CurrentLanguage;
+        try
+        {
+            UiText.CurrentLanguage = language;
+            using var dialog = new UpdateDialog(Info(), "1.3.0", true);
+            dialog.MaximumSize = new Size(1600, 440);
+            dialog.Show();
+            Application.DoEvents();
+            foreach (var action in new[] { dialog.AcceptButton, dialog.CancelButton })
+            {
+                var button = Assert.IsAssignableFrom<Button>(action);
+                var bounds = dialog.RectangleToClient(button.RectangleToScreen(button.ClientRectangle));
+                Assert.True(dialog.ClientRectangle.Contains(bounds), button.Text);
+                Assert.True(button.Height >= button.Font.Height);
+            }
+            Assert.False(dialog.HorizontalScroll.Visible);
+        }
+        finally { UiText.CurrentLanguage = previous; }
+    });
+
     private static UpdateInfo Info() => new UpdateInfo(
         "1.1.0",
         "v1.1.0",

@@ -13,6 +13,7 @@
     <!-- MCP 服务项目以「框架依赖单文件」发布时会引用本项目；显式声明非自包含，
          避免 NETSDK1151（自包含可执行文件不能被非自包含可执行文件引用）。 -->
     <SelfContained>false</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract Condition="'$(PublishSingleFile)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,6 +26,10 @@
 
   <ItemGroup>
     <Content Include="Assets\pixelcanvas.ico" CopyToOutputDirectory="PreserveNewest" Link="pixelcanvas.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" />
   </ItemGroup>
 
 </Project>

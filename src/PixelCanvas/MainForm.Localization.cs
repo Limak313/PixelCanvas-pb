@@ -53,7 +53,7 @@ public sealed partial class MainForm
         _languageLink.LinkClicked += (_, _) =>
         {
             SyncLanguageMenuChecks();
-            _languageMenu.Show(_languageLink, new Point(0, -_languageMenu.PreferredSize.Height));
+            _languageMenu.Show(_languageLink, new Point(_languageLink.Width, 0), ToolStripDropDownDirection.AboveLeft);
         };
         RegisterLocalizer(() =>
         {
@@ -119,6 +119,7 @@ public sealed partial class MainForm
     {
         if (disposing)
         {
+            StopMcpPipe();
             if (_sidebarWheelFilter is not null)
             {
                 Application.RemoveMessageFilter(_sidebarWheelFilter);

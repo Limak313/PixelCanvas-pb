@@ -31,7 +31,8 @@ public sealed partial class MainForm
     private void StartMcpPipe()
     {
         _mcpCancellation = new CancellationTokenSource();
-        _ = RunMcpPipeAsync(_mcpCancellation.Token);
+        var token = _mcpCancellation.Token;
+        _ = Task.Run(() => RunMcpPipeAsync(token), token);
     }
 
     /// <summary>
@@ -71,7 +72,12 @@ public sealed partial class MainForm
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
             catch (OperationCanceledException) { }
-            catch (IOException) { }
+            catch (IOException)
+            {
+                // A previous window may still be releasing the process-wide pipe.
+                if (!cancellation.IsCancellationRequested)
+                    await Task.Delay(100).ConfigureAwait(false);
+            }
             catch (ObjectDisposedException) when (cancellation.IsCancellationRequested) { break; }
         }
     }
@@ -590,9 +596,14 @@ public sealed partial class MainForm
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        StopMcpPipe();
+        base.OnFormClosed(e);
+    }
+
+    private void StopMcpPipe()
+    {
         _mcpCancellation?.Cancel();
         _mcpCancellation?.Dispose();
         _mcpCancellation = null;
-        base.OnFormClosed(e);
     }
 }

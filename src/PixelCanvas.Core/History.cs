@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace PixelCanvas;
 
 /// <summary>各图层共享的历史内存预算，按快照进入历史的先后顺序淘汰。</summary>
@@ -6,6 +8,34 @@ public sealed class HistoryBudget
     public const long DefaultMaxBytes = 64L * 1024 * 1024;
     private readonly long _maxBytes;
     private long _bytes;
+    // 只缓存已淘汰且从未共享的增量。多个弱引用允许变长笔迹复用不同尺寸，不阻止 GC 回收。
+    private WeakReference<int[]>?[]? _discarded;
+    private int _nextDiscard;
+
+    internal int[] AllocatePatch(int length)
+    {
+        if (_discarded is not null)
+        {
+            foreach (var slot in _discarded)
+            {
+                if (slot is null || !slot.TryGetTarget(out var patch) || patch.Length != length) continue;
+                slot.SetTarget(null!);
+                return patch;
+            }
+        }
+        return GC.AllocateUninitializedArray<int>(length);
+    }
+
+    internal void Recycle(History.Entry entry)
+    {
+        if (!entry.Delta || !entry.Exclusive || entry.Pixels.Length < 22000) return;
+        _discarded ??= new WeakReference<int[]>?[32];
+        ref var slot = ref _discarded[_nextDiscard];
+        if (slot is null) slot = new(entry.Pixels);
+        else slot.SetTarget(entry.Pixels);
+        _nextDiscard = (_nextDiscard + 1) % _discarded.Length;
+    }
+
     internal long RetainedBytes => _bytes;
     private readonly LinkedList<History.Entry> _entries = new();
 
@@ -41,6 +71,13 @@ public sealed class History
         internal readonly int[] Pixels;
         internal readonly long Seq;
         internal bool Delta { get; init; }
+        // 仅由历史独占的数组可用于反向操作。向后台日志提供引用后永久停止复用。
+        internal bool Exclusive;
+        internal (int[] Pixels, long Seq) Share()
+        {
+            Exclusive = false;
+            return (Pixels, Seq);
+        }
         internal LinkedListNode<Entry>? Node;
         internal Entry(History owner, int[] pixels, long seq) { Owner = owner; Pixels = pixels; Seq = seq; }
     }
@@ -65,9 +102,9 @@ public sealed class History
     /// <summary>栈顶待重做动作的序号；为空时返回 <see cref="long.MaxValue"/>。</summary>
     public long RedoSeq => _redo.Count > 0 ? _redo[^1].Seq : long.MaxValue;
 
-    private void Push(List<Entry> stack, int[] pixels, long seq, bool delta = false)
+    private void Push(List<Entry> stack, int[] pixels, long seq, bool delta = false, bool exclusive = false)
     {
-        var entry = new Entry(this, pixels, seq) { Delta = delta };
+        var entry = new Entry(this, pixels, seq) { Delta = delta, Exclusive = exclusive };
         stack.Add(entry);
         _budget.Add(entry);
     }
@@ -80,8 +117,11 @@ public sealed class History
         return entry;
     }
 
+    internal int[] AllocatePatch(int length) => _budget.AllocatePatch(length);
+
     internal void Evict(Entry entry)
     {
+        _budget.Recycle(entry);
         _undo.Remove(entry);
         _redo.Remove(entry);
         _budget.Remove(entry);
@@ -95,41 +135,111 @@ public sealed class History
 
     public void Commit(int[] beforeSnapshot) => Commit(beforeSnapshot, NextSeq());
 
-    internal void Commit(int[] beforeSnapshot, long sequence)
+    internal void Commit(int[] beforeSnapshot, long sequence, bool exclusive = false)
     {
         ClearStack(_redo);
-        Push(_undo, beforeSnapshot, sequence);
+        Push(_undo, beforeSnapshot, sequence, exclusive: exclusive);
         if (_undo.Count > MaxSteps) Evict(_undo[0]);
     }
 
     // Short arrays are (index, previous value) pairs. Dense edits keep their original buffer.
-    internal void CommitChange(int[] before, int[] after, long seq)
+    internal void CommitChange(int[] before, int[] after, long seq, bool exclusive = false)
     {
         if (before.Length != after.Length) throw new ArgumentException("History dimensions differ.");
-        int count = 0;
-        for (int i = 0; i < before.Length; i++)
-            if (before[i] != after[i] && ++count * 2 >= before.Length)
-            {
-                Commit(before, seq);
-                return;
-            }
-        if (count == 0) return;
-        var patch = new int[count * 2];
-        for (int i = 0, p = 0; i < before.Length; i++)
+        // 笔迹通常只改动少量像素。先跳过相同的连续区间，缓存索引以免二次扫描大图。
+        int start = before.AsSpan().CommonPrefixLength(after);
+        if (start == before.Length) return;
+        int[] patch;
+        const int maxIndices = 8192;
+        var indices = ArrayPool<int>.Shared.Rent(Math.Min(before.Length, maxIndices));
+        try
         {
-            if (before[i] == after[i]) continue;
-            patch[p++] = i;
-            patch[p++] = before[i];
+            int count = 0, cursor = start;
+            while (cursor < before.Length && count < maxIndices)
+            {
+                indices[count++] = cursor++;
+                if (count * 2 >= before.Length)
+                {
+                    Commit(before, seq, exclusive);
+                    return;
+                }
+                if (cursor < before.Length && before[cursor] == after[cursor])
+                    cursor += before.AsSpan(cursor).CommonPrefixLength(after.AsSpan(cursor));
+            }
+
+            // 密集修改沿用原有的快照阈值，限制临时索引占用。
+            int cached = count;
+            for (int i = cursor; i < before.Length; i++)
+                if (before[i] != after[i] && ++count * 2 >= before.Length)
+                {
+                    Commit(before, seq, exclusive);
+                    return;
+                }
+
+            patch = new int[count * 2];
+            int p = 0;
+            for (int i = 0; i < cached; i++)
+            {
+                int index = indices[i];
+                patch[p++] = index;
+                patch[p++] = before[index];
+            }
+            for (int i = cursor; i < before.Length; i++)
+            {
+                if (before[i] == after[i]) continue;
+                patch[p++] = i;
+                patch[p++] = before[i];
+            }
         }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
+        CommitPatch(patch, seq);
+    }
+
+    internal void CommitPatch(int[] patch, long seq)
+    {
         ClearRedo();
-        Push(_undo, patch, seq, true);
+        Push(_undo, patch, seq, true, exclusive: true);
         if (_undo.Count > MaxSteps) Evict(_undo[0]);
     }
 
     public int[] Undo(int[] currentSnapshot) => Transfer(_undo, _redo, currentSnapshot);
     public int[] Redo(int[] currentSnapshot) => Transfer(_redo, _undo, currentSnapshot);
 
-    private int[] Transfer(List<Entry> from, List<Entry> to, int[] current)
+    // 编辑器保持网格数组身份不变。公共 Undo/Redo 仍保留传入快照的值。
+    internal void ApplyTo(PixelGrid grid, bool redo)
+    {
+        var from = redo ? _redo : _undo;
+        var to = redo ? _undo : _redo;
+        if (from[^1].Delta)
+        {
+            Transfer(from, to, grid.RawPixels, inPlace: true);
+            return;
+        }
+        var entry = Pop(from);
+        var inverse = entry.Exclusive ? entry.Pixels : grid.Snapshot();
+        if (entry.Exclusive) SwapBuffers(grid.RawPixels, inverse);
+        else grid.Restore(entry.Pixels);
+        Push(to, inverse, entry.Seq, exclusive: true);
+    }
+
+    private static void SwapBuffers(Span<int> pixels, Span<int> snapshot)
+    {
+        Span<int> scratch = stackalloc int[1024];
+        while (!pixels.IsEmpty)
+        {
+            int n = Math.Min(pixels.Length, scratch.Length);
+            pixels[..n].CopyTo(scratch);
+            snapshot[..n].CopyTo(pixels);
+            scratch[..n].CopyTo(snapshot);
+            pixels = pixels[n..];
+            snapshot = snapshot[n..];
+        }
+    }
+
+    private int[] Transfer(List<Entry> from, List<Entry> to, int[] current, bool inPlace = false)
     {
         if (from.Count == 0) throw new InvalidOperationException("没有可用的历史。");
         var entry = Pop(from);
@@ -138,15 +248,16 @@ public sealed class History
             Push(to, current, entry.Seq);
             return entry.Pixels;
         }
-        var inverse = (int[])entry.Pixels.Clone();
-        var result = (int[])current.Clone();
+        var inverse = inPlace && entry.Exclusive ? entry.Pixels : GC.AllocateUninitializedArray<int>(entry.Pixels.Length);
+        var result = inPlace ? current : (int[])current.Clone();
         for (int p = 0; p < inverse.Length; p += 2)
         {
-            int index = inverse[p];
+            int index = inverse[p] = entry.Pixels[p];
+            int previous = entry.Pixels[p + 1];
             inverse[p + 1] = current[index];
-            result[index] = entry.Pixels[p + 1];
+            result[index] = previous;
         }
-        Push(to, inverse, entry.Seq, true);
+        Push(to, inverse, entry.Seq, true, exclusive: true);
         return result;
     }
 
@@ -155,11 +266,21 @@ public sealed class History
 
     public void Clear() { ClearStack(_undo); ClearStack(_redo); }
 
+    private static (int[] Pixels, long Seq)[] ShareTail(List<Entry> stack, int limit)
+    {
+        int count = Math.Min(stack.Count, limit);
+        if (count == 0) return [];
+        var entries = new (int[] Pixels, long Seq)[count];
+        for (int i = 0; i < count; i++)
+            entries[i] = stack[stack.Count - count + i].Share();
+        return entries;
+    }
+
     /// <summary>撤销栈内容（旧 → 新），供撤销历史落盘使用。</summary>
-    internal (int[] Pixels, long Seq)[] UndoEntries() => _undo.Select(entry => (entry.Pixels, entry.Seq)).ToArray();
+    internal (int[] Pixels, long Seq)[] UndoEntries(int limit = MaxSteps) => ShareTail(_undo, limit);
 
     /// <summary>重做栈内容（旧 → 新），供撤销历史落盘使用。</summary>
-    internal (int[] Pixels, long Seq)[] RedoEntries() => _redo.Select(entry => (entry.Pixels, entry.Seq)).ToArray();
+    internal (int[] Pixels, long Seq)[] RedoEntries(int limit = MaxSteps) => ShareTail(_redo, limit);
 
     /// <summary>
     /// 用磁盘内容重建两个栈（顺序与内存一致：旧 → 新），并把全局动作序号推进到已见的最大值，

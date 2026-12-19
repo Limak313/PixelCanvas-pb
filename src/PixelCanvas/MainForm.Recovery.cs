@@ -2,7 +2,22 @@ namespace PixelCanvas;
 
 public sealed partial class MainForm
 {
-    private readonly System.Windows.Forms.Timer _autosaveTimer = new() { Interval = 60_000 };
+    private const int AutosaveInterval = 60_000;
+    private readonly System.Windows.Forms.Timer _autosaveTimer = new() { Interval = AutosaveInterval };
+    private bool _saveAfterInteraction;
+    private bool _captureInterrupted;
+    private long _canvasChanges;
+    private bool _forceCapture;
+    private PixelGrid[]? _deferredBuffers;
+    private static int _recoveryWarmed;
+
+    private static async Task WarmRecoveryAsync()
+    {
+        // 只预热采集与历史枚举，不接触用户文档、编辑序号或磁盘。
+        var frame = new AnimationFrame([new Layer("warmup", new PixelGrid(1, 1))]);
+        frame.Layers[0].History.Commit([0], 0);
+        await RecoveryStore.CaptureAsync([frame], ["000000"], 0, 8, static () => true);
+    }
     private readonly RecoveryStore _recoveryStore = new();
     private readonly string _recoveryDirectory;
     private string _recoveryId = Guid.NewGuid().ToString("N");
@@ -38,6 +53,8 @@ public sealed partial class MainForm
                 if (candidates.Length > 0) ShowRecoveryList(candidates);
             }
             _autosaveTimer.Start();
+            if (Interlocked.Exchange(ref _recoveryWarmed, 1) == 0)
+                _ = Task.Run(WarmRecoveryAsync);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -77,6 +94,7 @@ public sealed partial class MainForm
         dialog.AcceptButton = restore;
         dialog.CancelButton = later;
         PixelTheme.ApplyThemeTree(dialog);
+        DialogLayout.Fixed(dialog);
         dialog.ShowDialog(this);
     }
 
@@ -102,24 +120,66 @@ public sealed partial class MainForm
         finally { lease?.Dispose(); }
     }
 
+    private void DeferAutosave()
+    {
+        _saveAfterInteraction = _canvas.InteractionInProgress;
+        _autosaveTimer.Interval = 250; // 非绘制交互也能在结束后补存。
+    }
+
     private async Task AutosaveAsync()
     {
-        if (!_dirty || _autosaveRunning || _canvas.InteractionInProgress || _recoveryLock is null || _savedRecoveryRevision == _editRevision) return;
+        if (_autosaveRunning || IsDisposed || Disposing || _recoveryLock is null) return;
+        bool catchUp = _autosaveTimer.Interval != AutosaveInterval;
+        _autosaveTimer.Interval = AutosaveInterval;
+        _saveAfterInteraction = false;
+        if (!_dirty || _savedRecoveryRevision == _editRevision) return;
+        if (_canvas.InteractionInProgress) { DeferAutosave(); return; }
         _autosaveRunning = true;
         long epoch = _recoveryStore.Epoch;
-        long revision = _editRevision;
+        bool Current() => !IsDisposed && !Disposing && _dirty && _recoveryStore.Epoch == epoch;
         try
         {
             string path = RecoveryPath;
-            var snapshot = await RecoveryStore.CaptureAsync(_frames, _palette, _activeFrame, _fps,
-                () => !IsDisposed && !Disposing && _dirty && !_canvas.InteractionInProgress &&
-                    _editRevision == revision && _recoveryStore.Epoch == epoch);
-            if (snapshot is null) return;
+            var buffers = _deferredBuffers ?? await RecoveryStore.PrepareAsync(_frames);
+            _deferredBuffers = null;
+            if (!Current()) return;
+            if (_canvas.InteractionInProgress)
+            {
+                // 保留未发布的目标页。下次抬笔重新复制，不反复等待后台分配。
+                _deferredBuffers = buffers;
+                DeferAutosave();
+                return;
+            }
+
+            long revision = _editRevision;
+            // 补存先固定当前画布及历史。只容许同一画布上的像素事件，切换目标或其他编辑均作废。
+            long changes = _canvasChanges, target = _canvas.GridVersion;
+            bool retry = _captureInterrupted && !_forceCapture && buffers is not null;
+            bool Valid() => Current() && (retry
+                ? target == _canvas.GridVersion && _editRevision - revision == _canvasChanges - changes
+                : !_canvas.InteractionInProgress && _editRevision == revision);
+            var snapshot = await RecoveryStore.CopyAsync(_frames, _palette, _activeFrame, _fps,
+                Valid, buffers, allowYield: !_captureInterrupted || retry, freeze: retry ? ActiveGrid : null);
+            if (!Current()) return;
+            if (snapshot is null)
+            {
+                // 连续切帧或结构编辑也打断补存时，保留一次不可分片的兜底，避免无限推迟。
+                // 只有分片失效且画布未切换时才复用私有缓冲。下轮逐层验证尺寸并覆盖全部像素。
+                if (!Valid() && target == _canvas.GridVersion && _editRevision - revision == _canvasChanges - changes)
+                    _deferredBuffers = buffers;
+                _forceCapture = retry;
+                _captureInterrupted = true;
+                DeferAutosave();
+                return;
+            }
+            _captureInterrupted = _forceCapture = false;
             if (await Task.Run(() => _recoveryStore.Write(path, snapshot, epoch)) && _recoveryStore.Epoch == epoch)
             {
                 ReportJournalStatus();
                 _savedRecoveryRevision = revision;
                 _autosaveErrorShown = false;
+                // 写入中累积的新修改合并为一次后续保存，不逐笔启动后台任务。
+                if (catchUp || _editRevision != revision) _autosaveTimer.Interval = 1000;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException)
@@ -161,6 +221,9 @@ public sealed partial class MainForm
     private void DeleteOwnRecovery()
     {
         _recoveryStore.InvalidatePendingWrite();
+        _deferredBuffers = null;
+        _saveAfterInteraction = _captureInterrupted = _forceCapture = false;
+        _autosaveTimer.Interval = AutosaveInterval;
         _savedRecoveryRevision = -1;
         if (_recoveryLock is null) return;
         AtomicFile.TryDelete(RecoveryPath);
@@ -183,6 +246,7 @@ public sealed partial class MainForm
 
     private void ReleaseRecoveryLockOnly()
     {
+        _deferredBuffers = null;
         _autosaveTimer.Stop();
         _animationTimer.Stop();
         _recoveryStore.InvalidatePendingWrite();

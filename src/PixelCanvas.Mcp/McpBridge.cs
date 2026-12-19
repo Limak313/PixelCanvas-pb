@@ -249,6 +249,9 @@ public static class McpBridge
             """), "presets_put"),
         new("canvas_export_presets_delete", FilesGroup, "删除指定预设；需明确确认。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"name\",\"confirm\"],\"additionalProperties\":false}"), "presets_delete"),
         new("canvas_export_with_preset", FilesGroup, "按已保存的预设导出当前画布到新的文件；GIF 的预设帧率不修改工程帧率。", Schema("{\"type\":\"object\",\"properties\":{\"process_id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"additionalProperties\":false}"), "export_preset", PipeTimeoutMs: 30_000),
+        new("actor_batch", AnimationGroup, "Windows 角色加工任务。submit 使用绝对路径 inputs、output_path 和 options。list 查询队列，status/pause/retry/cancel 指定 id。", Schema("""
+        {"type":"object","properties":{"command":{"enum":["submit","list","status","pause","cancel","retry"]},"id":{"type":"string"},"inputs":{"type":"array","items":{"type":"string"}},"output_path":{"type":"string"},"options":{"type":"object","properties":{"background":{"enum":["Auto","AI","Gradient","Solid","Original"]},"layout":{"enum":["Free","Bands","Grid"]},"cols":{"type":"integer"},"rows":{"type":"integer"},"threshold":{"type":"integer"},"tolerance":{"type":"integer"},"gap":{"type":"integer"},"group":{"enum":["Row","Column","Smart"]},"template":{"type":"integer"},"mode":{"enum":["Smart","Feet","Center","Custom","Original"]},"preset":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"anchorX":{"type":"integer"},"anchorY":{"type":"integer"},"preview":{"type":"boolean"}}}},"required":["command"]}
+        """)),
         new("project_create", ProjectGroup, "创建新的透明画布工程，不覆盖已有文件；省略路径时保存到默认产出目录。", Schema("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"width\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512},\"height\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":512}},\"required\":[\"width\",\"height\"],\"additionalProperties\":false}")),
         new("project_resize", ProjectGroup, "无损扩边或裁剪磁盘工程的全部帧与图层并另存为新工程，不覆盖原文件。", Schema("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"工程文件的绝对路径（.pxproj）\"},\"output_path\":{\"type\":\"string\",\"description\":\"不存在的新 .pxproj 绝对路径；省略时自动生成\"},\"width\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024},\"height\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024},\"anchor\":{\"type\":\"string\",\"enum\":[\"top_left\",\"top_center\",\"top_right\",\"middle_left\",\"center\",\"middle_right\",\"bottom_left\",\"bottom_center\",\"bottom_right\"],\"description\":\"内容对齐锚点，默认 center\"},\"offset_x\":{\"type\":\"integer\",\"minimum\":-1024,\"maximum\":1024,\"description\":\"旧画布原点在新画布中的 X 偏移，需与 offset_y 成对提供\"},\"offset_y\":{\"type\":\"integer\",\"minimum\":-1024,\"maximum\":1024,\"description\":\"旧画布原点在新画布中的 Y 偏移，需与 offset_x 成对提供\"}},\"required\":[\"path\",\"width\",\"height\"],\"additionalProperties\":false}")),
         new("project_info", ProjectGroup, "读取磁盘工程的尺寸和图层，不影响打开的窗口。", FileSchema(InfoSchema)),
@@ -465,7 +468,36 @@ public static class McpBridge
 
             name = definition.Name;
             object data;
-            if (name == "open_canvas") data = await OpenCanvasAsync(args).ConfigureAwait(false);
+            if (name == "actor_batch" && OperatingSystem.IsWindows())
+            {
+                string cmd = McpCanvas.Text(args, "command");
+                if (cmd == "list") data = ActorQueue.All();
+                else if (cmd == "submit")
+                {
+                    string root = McpCanvas.Text(args, "output_path");
+                    var options = args["options"]?.Deserialize<ActorOptions>(JsonSerializerOptions.Web) ?? new();
+                    if (args["inputs"] is not JsonArray files || files.Count is < 1 or > 1000) throw new ArgumentException("需要 1–1000 个输入");
+                    var result = new List<object>();
+                    foreach (var node in files)
+                    {
+                        try
+                        {
+                            string file = node!.GetValue<string>();
+                            string stem = Path.GetFileNameWithoutExtension(file);
+                            if (stem.Trim('.', ' ').Length == 0) throw new ArgumentException("文件名无效");
+                            result.Add(ActorQueue.Submit(file, Path.Combine(root, stem), options));
+                        }
+                        catch (Exception e) { result.Add(new { input = node, error = e.Message }); }
+                    }
+                    ActorQueue.Start(false); data = result;
+                }
+                else
+                {
+                    data = ActorQueue.Control(Guid.Parse(McpCanvas.Text(args, "id")), cmd);
+                    if (cmd == "retry") ActorQueue.Start(false);
+                }
+            }
+            else if (name == "open_canvas") data = await OpenCanvasAsync(args).ConfigureAwait(false);
             else if (name == "create_artwork") data = await CreateArtworkAsync(args).ConfigureAwait(false);
             else if (name == "list_canvases") data = await ListCanvasesAsync().ConfigureAwait(false);
             else if (definition.PipeAction is string action)

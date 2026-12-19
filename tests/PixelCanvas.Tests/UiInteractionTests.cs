@@ -32,6 +32,246 @@ public sealed class UiInteractionTests
 
     [Fact]
     [Trait("Category", "UiHost")]
+    public void ButtonFaceKeepsBufferedPixelsAndTracksVisualChanges() => UiTestSupport.RunInSta(() =>
+    {
+        using var panel = new Panel { BackColor = Color.Navy };
+        using var button = new PixelButton { Size = new Size(121, 35), Text = "预览 Preview" };
+        panel.Controls.Add(button);
+        using var target = new Bitmap(button.Width, button.Height, PixelFormat.Format32bppRgb);
+        using (var graphics = Graphics.FromImage(target))
+        using (var context = new BufferedGraphicsContext())
+        using (var buffer = context.Allocate(graphics, button.ClientRectangle))
+        using (var args = new PaintEventArgs(buffer.Graphics, button.ClientRectangle))
+        {
+            UiTestSupport.Invoke(button, "OnPaint", args);
+            UiTestSupport.Invoke(button, "CaptureFace", buffer.Graphics);
+            buffer.Render();
+        }
+        var pixels = UiTestSupport.Field<int[]>(button, "_face");
+        Assert.Equal(button.Width * button.Height, pixels.Length);
+        for (int y = 0; y < button.Height; y++)
+            for (int x = 0; x < button.Width; x++)
+                Assert.Equal(target.GetPixel(x, y).ToArgb() & 0xffffff, pixels[y * button.Width + x] & 0xffffff);
+
+        object Key() => typeof(PixelButton).GetProperty("CurrentFace", Flags)!.GetValue(button)!;
+        var key = UiTestSupport.Field<object>(button, "_faceKey");
+        Assert.Equal(key, Key());
+        button.Text = "Export";
+        Assert.NotEqual(key, Key());
+        button.Text = "预览 Preview";
+        button.Active = true;
+        Assert.NotEqual(key, Key());
+        button.Active = false;
+        panel.BackColor = Color.White;
+        Assert.NotEqual(key, Key());
+        UiTestSupport.Invoke(button, "OnSystemColorsChanged", EventArgs.Empty);
+        Assert.Null(UiTestSupport.Field<int[]?>(button, "_face"));
+    });
+
+    [Theory]
+    [InlineData(24, 1)]
+    [InlineData(29, 3)]
+    [InlineData(48, 3)]
+    [Trait("Category", "UiHost")]
+    public void PaletteSwatchMatchesFlatButton(int size, int border)
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var expected = new Button();
+            using var actual = new PaletteSwatch();
+            Button[] buttons = [expected, actual];
+            foreach (var b in buttons)
+            {
+                b.Size = new Size(size, size + 1);
+                b.FlatStyle = FlatStyle.Flat;
+                b.BackColor = Color.FromArgb(45, 91, 227);
+                b.FlatAppearance.BorderColor = border == 3 ? PixelTheme.AccentBright : PixelTheme.CardBorderDark;
+                b.FlatAppearance.BorderSize = border;
+            }
+            void Compare()
+            {
+                using var a = new Bitmap(size, size + 1);
+                using var b = new Bitmap(size, size + 1);
+                expected.DrawToBitmap(a, expected.ClientRectangle);
+                actual.DrawToBitmap(b, actual.ClientRectangle);
+                for (int y = 0; y < a.Height; y++)
+                    for (int x = 0; x < a.Width; x++)
+                        Assert.Equal(a.GetPixel(x, y), b.GetPixel(x, y));
+            }
+            Compare();
+            foreach (var b in buttons) UiTestSupport.Invoke(b, "OnMouseEnter", EventArgs.Empty);
+            Compare();
+            foreach (var b in buttons) MouseDown(b, 5, 5);
+            Compare();
+            foreach (var b in buttons)
+            {
+                MouseUp(b, 5, 5);
+                UiTestSupport.Invoke(b, "OnMouseLeave", EventArgs.Empty);
+                b.Enabled = false;
+            }
+            Compare();
+            foreach (var b in buttons) { b.Enabled = true; b.BackColor = Color.White; }
+            Compare();
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void UnitZoomCheckerMatchesTwoPixelTileAcrossCacheChanges()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            var grid = new PixelGrid(259, 133);
+            using var canvas = new CanvasControl(grid);
+            using var bitmap = new Bitmap(grid.Width, grid.Height);
+            foreach (int zoom in new[] { 1, 3, 1 })
+            {
+                canvas.SetZoom(zoom);
+                using var g = Graphics.FromImage(bitmap);
+                using var args = new PaintEventArgs(g, new Rectangle(Point.Empty, bitmap.Size));
+                UiTestSupport.Invoke(canvas, "OnPaint", args);
+                for (int y = 0; y < bitmap.Height; y++)
+                    for (int x = 0; x < bitmap.Width; x++)
+                    {
+                        int expected = (x / zoom + y / zoom) % 2 == 0
+                            ? Color.FromArgb(204, 204, 204).ToArgb() : Color.White.ToArgb();
+                        Assert.Equal(expected, bitmap.GetPixel(x, y).ToArgb());
+                    }
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(ToolKind.Pencil, false)]
+    [InlineData(ToolKind.Eraser, true)]
+    [Trait("Category", "UiHost")]
+    public void BrushCommitsOnceWithLegacySnapshotAndWindowHistory(ToolKind tool, bool interrupted)
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var form = new MainForm(512, 512);
+            var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
+            var grid = UiTestSupport.ActiveGrid(form);
+            if (tool == ToolKind.Eraser) Array.Fill(grid.RawPixels, 0x6a112233);
+            canvas.RefreshFromData();
+            canvas.SetZoom(1);
+            canvas.Tool = tool;
+            canvas.CurrentColor = 0x48234567;
+            canvas.MirrorH = canvas.MirrorV = true;
+            var before = grid.Snapshot();
+            int commits = 0;
+            canvas.StrokeCommitted += original =>
+            {
+                Assert.Equal(before, original);
+                commits++;
+            };
+            MouseDown(canvas, 3, 5);
+            Assert.Null(UiTestSupport.Field<int[]?>(canvas, "_strokeBefore"));
+            MouseMove(canvas, 380, 407);
+            canvas.CurrentColor = 0x40abcdef;
+            MouseMove(canvas, 3, 5);
+            if (interrupted) UiTestSupport.Invoke(canvas, "FinishInterruptedInteraction");
+            MouseUp(canvas, 3, 5);
+            Assert.Equal(1, commits);
+            Assert.False(canvas.InteractionInProgress);
+            var after = grid.Snapshot();
+            Assert.NotEqual(before, after);
+            UiTestSupport.Invoke(form, "DoUndo");
+            Assert.Equal(before, UiTestSupport.ActiveGrid(form).RawPixels);
+            Assert.False(form.Session.History.CanStep(false));
+            UiTestSupport.Invoke(form, "DoRedo");
+            Assert.Equal(after, UiTestSupport.ActiveGrid(form).RawPixels);
+            form.Session.Dirty = false;
+        });
+    }
+
+    [Theory]
+    [InlineData(ToolKind.Pencil, 1)]
+    [InlineData(ToolKind.Pencil, PaintOps.MaxBrushSize)]
+    [InlineData(ToolKind.Eraser, 12)]
+    [Trait("Category", "UiHost")]
+    public void BrushInvalidationMatchesFullPaintAcrossEdges(ToolKind tool, int size)
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            var grid = new PixelGrid(185, 137);
+            if (tool == ToolKind.Eraser) Array.Fill(grid.RawPixels, 0x68223344);
+            using var canvas = new CanvasControl(grid) { Tool = tool, BrushSize = size, CurrentColor = 0x55448811 };
+            canvas.SetZoom(1);
+            _ = canvas.Handle;
+            using var incremental = new Bitmap(grid.Width, grid.Height);
+            using var full = new Bitmap(grid.Width, grid.Height);
+            var paint = typeof(CanvasControl).GetMethod("OnPaint", Flags)!.CreateDelegate<Action<PaintEventArgs>>(canvas);
+            var dirty = canvas.ClientRectangle;
+            canvas.Invalidated += (_, e) => dirty = dirty.IsEmpty ? e.InvalidRect : Rectangle.Union(dirty, e.InvalidRect);
+            void Render(Bitmap bitmap, Rectangle clip)
+            {
+                using var g = Graphics.FromImage(bitmap);
+                g.SetClip(clip);
+                using var args = new PaintEventArgs(g, clip);
+                paint(args);
+            }
+            void Compare()
+            {
+                Render(incremental, dirty);
+                Render(full, canvas.ClientRectangle);
+                for (int y = 0; y < grid.Height; y++)
+                    for (int x = 0; x < grid.Width; x++)
+                        Assert.Equal(full.GetPixel(x, y).ToArgb(), incremental.GetPixel(x, y).ToArgb());
+                dirty = Rectangle.Empty;
+            }
+
+            MouseMove(canvas, 12, 13);
+            Compare();
+            MouseDown(canvas, 12, 13);
+            Compare();
+            MouseMove(canvas, 25, 19);
+            Assert.True(dirty.Width < grid.Width && dirty.Height < grid.Height);
+            Compare();
+            MouseMove(canvas, 184, 136);
+            Compare();
+            MouseMove(canvas, 132, 46);
+            MouseMove(canvas, 0, 0);
+            MouseUp(canvas, 0, 0);
+            Compare();
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void PopupsRemeasureLongLabelsAndHintsAfterFontChanges()
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            using var small = new Font("Microsoft YaHei UI", 9);
+            using var large = new Font("Microsoft YaHei UI", 18);
+            using var combo = new PixelComboBox { Width = 120 };
+            using var tip = PopupLayout.CreateTip();
+            string name = new string('宽', 16) + "&Hero";
+            combo.Items.Add(name);
+            tip.SetToolTip(combo, string.Concat(Enumerable.Repeat("Long tooltip example. ", 6)));
+            int firstWidth = 0;
+            foreach (Font font in new[] { small, large, small })
+            {
+                combo.Font = font;
+                PopupLayout.FitList(combo);
+                Assert.True(combo.DropDownWidth >= TextRenderer.MeasureText(name, font).Width);
+                if (firstWidth == 0) firstWidth = combo.DropDownWidth;
+                if (font == large) Assert.True(combo.DropDownWidth > firstWidth);
+                else Assert.Equal(firstWidth, combo.DropDownWidth);
+
+                var popup = new PopupEventArgs(combo, combo, false, Size.Empty);
+                UiTestSupport.Invoke(tip, "OnPopup", popup);
+                Assert.True(popup.ToolTipSize.Height >= 2 * font.Height);
+                Assert.True(popup.ToolTipSize.Width <= 21 * font.Height);
+                string label = PopupLayout.RecentLabel(0, [Path.Combine(name, name + ".pxproj")], font, 640);
+                Assert.True(TextRenderer.MeasureText(label, font).Width <= 640 - 5 * font.Height);
+            }
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "UiHost")]
     public void WorkspaceHintDismissesOnMovementAndCanvasEntry()
     {
         UiTestSupport.RunInSta(() =>
@@ -908,4 +1148,557 @@ public sealed class UiInteractionTests
             Assert.Equal(new[] { "AABBCC", "DDEEFF" }, form.Session.Document.Palette);
         });
     }
+
+    [Theory]
+    [InlineData(0x40123456, true, false)]
+    [InlineData(0x00123456, true, false)]
+    [InlineData(0x40123456, false, false)]
+    [InlineData(0x40123456, true, true)]
+    public void ClippedStampAndDragMatchFullComposite(int color, bool visible, bool layered)
+    {
+        UiTestSupport.RunInSta(() =>
+        {
+            var grid = new PixelGrid(65, 67);
+            var layer = new Layer("ink", grid, visible);
+            var back = new Layer("base", new PixelGrid(65, 67));
+            Array.Fill(back.Grid.RawPixels, 0x61234567);
+            Layer[] layers = layered ? [back, layer] : [layer];
+            using var canvas = new CanvasControl(grid)
+            {
+                Layers = layers, BrushSize = 32, CurrentColor = color, Tool = ToolKind.Pencil,
+            };
+            canvas.SetZoom(1);
+            canvas.RefreshFromData();
+            MouseDown(canvas, 53, 49);
+            Assert.Equal(color, grid.Get(64, 66));
+            Check();
+            MouseMove(canvas, 8, 2);
+            MouseUp(canvas, 8, 2);
+            Check();
+            void Check()
+            {
+                var expected = FrameComposite.Flatten(layers, grid.Width, grid.Height);
+                for (int y = 0; y < grid.Height; y++)
+                    for (int x = 0; x < grid.Width; x++)
+                        Assert.Equal(expected[y * grid.Width + x], canvas.NativeBitmap.GetPixel(x, y).ToArgb());
+            }
+        });
+    }
+
+    [Fact]
+    public void DistantStrokeClearsOldHoverWithoutInvalidatingGap() => UiTestSupport.RunInSta(() =>
+    {
+        var grid = new PixelGrid(512, 256);
+        using var canvas = new CanvasControl(grid) { Tool = ToolKind.Pencil, BrushSize = 32, CurrentColor = 0x51123456 };
+        canvas.SetZoom(1);
+        _ = canvas.Handle;
+        MouseMove(canvas, 450, 207);
+        using var incremental = new Bitmap(512, 256);
+        using var full = new Bitmap(512, 256);
+        void Render(Bitmap bitmap, Rectangle clip)
+        {
+            using var g = Graphics.FromImage(bitmap);
+            g.SetClip(clip);
+            using var e = new PaintEventArgs(g, clip);
+            UiTestSupport.Invoke(canvas, "OnPaint", e);
+        }
+        Render(incremental, canvas.ClientRectangle);
+        var dirty = new List<Rectangle>();
+        canvas.Invalidated += (_, e) => dirty.Add(e.InvalidRect);
+        MouseDown(canvas, 7, 9);
+        MouseMove(canvas, 52, 60);
+        MouseUp(canvas, 52, 60);
+        Assert.Contains(dirty, r => r.Contains(450, 207));
+        Assert.DoesNotContain(dirty, r => r.Contains(256, 128));
+        foreach (var clip in dirty) Render(incremental, clip);
+        Render(full, canvas.ClientRectangle);
+        for (int y = 0; y < 256; y++)
+            for (int x = 0; x < 512; x++)
+                Assert.Equal(full.GetPixel(x, y), incremental.GetPixel(x, y));
+    });
+
+    [Theory]
+    [InlineData(17)]
+    [InlineData(131)]
+    [InlineData(515)]
+    public void ClippedUnitZoomMatchesOriginalRendererForAllAlphaValues(int step) => UiTestSupport.RunInSta(() =>
+    {
+        var grid = new PixelGrid(515, 257);
+        for (int y = 0; y < grid.Height; y++)
+            for (int x = 0; x < grid.Width; x++)
+            {
+                int c = x / 2 & 255;
+                grid.Set(x, y, y << 24 | c << 16 | (255 - c) << 8 | ((c + 73) & 255));
+            }
+        using var canvas = new CanvasControl(grid);
+        canvas.SetZoom(1);
+        using var actual = new Bitmap(grid.Width, grid.Height);
+        using var expected = new Bitmap(grid.Width, grid.Height);
+        using (var g = Graphics.FromImage(expected))
+        {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.None;
+            g.FillRectangle((Brush)UiTestSupport.Invoke(canvas, "GetCheckerBrush"), canvas.ClientRectangle);
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            g.DrawImage(canvas.NativeBitmap, canvas.ClientRectangle, 0, 0, grid.Width, grid.Height, GraphicsUnit.Pixel);
+        }
+        for (int x = 0; x < grid.Width; x += step)
+        {
+            var clip = new Rectangle(x, 0, Math.Min(step, grid.Width - x), grid.Height);
+            using var g = Graphics.FromImage(actual);
+            g.SetClip(clip);
+            using var e = new PaintEventArgs(g, clip);
+            UiTestSupport.Invoke(canvas, "OnPaint", e);
+        }
+        for (int y = 0; y < grid.Height; y++)
+            for (int x = 0; x < grid.Width; x++)
+                Assert.Equal(expected.GetPixel(x, y), actual.GetPixel(x, y));
+    });
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(8)]
+    [InlineData(16)]
+    public void ZoomedBrushMatchesFullPaintAfterWidthChangesAndErase(int zoom) => UiTestSupport.RunInSta(() =>
+    {
+        var grid = new PixelGrid(47, 35);
+        using var canvas = new CanvasControl(grid) { BrushSize = 12, Tool = ToolKind.Pencil, CurrentColor = 0x54112233 };
+        canvas.SetZoom(zoom);
+        _ = canvas.Handle;
+        using var incremental = new Bitmap(canvas.Width, canvas.Height);
+        using var full = new Bitmap(canvas.Width, canvas.Height);
+        var dirty = new List<Rectangle> { canvas.ClientRectangle };
+        canvas.Invalidated += (_, e) => dirty.Add(Rectangle.Intersect(canvas.ClientRectangle, e.InvalidRect));
+        void Render(Bitmap target, Rectangle clip)
+        {
+            using var g = Graphics.FromImage(target);
+            g.SetClip(clip);
+            using var e = new PaintEventArgs(g, clip);
+            UiTestSupport.Invoke(canvas, "OnPaint", e);
+        }
+        void Compare()
+        {
+            Assert.NotEmpty(dirty);
+            foreach (var clip in dirty) Render(incremental, clip);
+            Render(full, canvas.ClientRectangle);
+            for (int y = 0; y < canvas.Height; y++)
+                for (int x = 0; x < canvas.Width; x++)
+                    Assert.Equal(full.GetPixel(x, y), incremental.GetPixel(x, y));
+            dirty.Clear();
+        }
+        MouseMove(canvas, 24 * zoom, 16 * zoom);
+        Compare();
+        canvas.BrushSize = 1;
+        MouseDown(canvas, 0, 0);
+        MouseMove(canvas, 6 * zoom, 3 * zoom);
+        Assert.DoesNotContain(canvas.ClientRectangle, dirty);
+        Compare();
+        canvas.BrushSize = 8;
+        MouseMove(canvas, 17 * zoom, 13 * zoom);
+        Compare();
+        MouseMove(canvas, canvas.Width - 1, canvas.Height - 1);
+        MouseUp(canvas, canvas.Width - 1, canvas.Height - 1);
+        Compare();
+        canvas.Tool = ToolKind.Eraser;
+        MouseDown(canvas, 17 * zoom, 13 * zoom);
+        MouseMove(canvas, 19 * zoom, 15 * zoom);
+        MouseUp(canvas, 19 * zoom, 15 * zoom);
+        Compare();
+        Assert.Equal(0, canvas.NativeBitmap.GetPixel(17, 13).ToArgb());
+    });
+
+    [Theory]
+    [InlineData(4, false, 1)]
+    [InlineData(4, true, 8)]
+    [InlineData(5, true, 3)]
+    [InlineData(7, false, 10)]
+    [InlineData(8, true, 7)]
+    [InlineData(16, false, 5)]
+    public void BrushScanlinesMatchCanvasAcrossClipAndHoverEdges(int zoom, bool lines, int brush) => UiTestSupport.RunInSta(() =>
+    {
+        var grid = new PixelGrid(33, 31);
+        for (int i = 0; i < grid.RawPixels.Length; i++)
+            grid.RawPixels[i] = (i << 24) | ((i * 372731) & 0xffffff);
+        var original = grid.Snapshot();
+        using var canvas = new CanvasControl(grid) { BrushSize = brush, ShowGrid = lines };
+        canvas.SetZoom(zoom);
+        using var full = new Bitmap(canvas.Width, canvas.Height, PixelFormat.Format32bppRgb);
+        var tile = new int[128 * 128];
+        foreach (var point in new[] { Point.Empty, new Point(59, 37), new Point(canvas.Width - 1, canvas.Height - 1) })
+        {
+            MouseMove(canvas, point.X, point.Y);
+            using (var g = Graphics.FromImage(full))
+            using (var e = new PaintEventArgs(g, canvas.ClientRectangle))
+                UiTestSupport.Invoke(canvas, "OnPaint", e);
+
+            for (int y = 0; y < full.Height; y += 79)
+            for (int x = 0; x < full.Width; x += 63)
+            {
+                var clip = Rectangle.Intersect(canvas.ClientRectangle, new Rectangle(x, y, 63, 79));
+                canvas.RenderBrushTile(clip, tile);
+                for (int j = 0; j < clip.Height; j++)
+                for (int i = 0; i < clip.Width; i++)
+                    if (tile[j * clip.Width + i] != full.GetPixel(x + i, y + j).ToArgb())
+                        Assert.Fail($"Pixel mismatch at {x+i},{y+j} ({zoom}x, grid {lines})");
+            }
+        }
+        Assert.True(original.AsSpan().SequenceEqual(grid.RawPixels));
+    });
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    [InlineData(8, true)]
+    [InlineData(16, false)]
+    public void LocalBufferMatchesFullCanvasAtOffsetAndClippedEdges(int zoom, bool overlays) => UiTestSupport.RunInSta(() =>
+    {
+        int w = 1140 / zoom + 1, h = 560 / zoom + 1;
+        var grid = new PixelGrid(w, h);
+        for (int i = 0; i < grid.RawPixels.Length; i++)
+            grid.RawPixels[i] = (i << 24) | (i * 779 & 0xffffff);
+        using var canvas = new CanvasControl(grid) { BrushSize = 7, CurrentColor = 0x513789ab };
+        canvas.SetZoom(zoom);
+        if (overlays)
+        {
+            var reference = new Bitmap(73, 53);
+            using (var g = Graphics.FromImage(reference)) g.Clear(Color.FromArgb(179, 12, 127, 241));
+            canvas.SetReferenceImage(reference);
+            canvas.SetOnionFrames(new AnimationFrame([new Layer("previous", grid)]), null);
+        }
+        MouseMove(canvas, 127, 83);
+        var original = grid.Snapshot();
+        using var full = new Bitmap(canvas.Width, canvas.Height, PixelFormat.Format32bppRgb);
+        using var actual = new Bitmap(canvas.Width, canvas.Height, PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(full))
+        using (var e = new PaintEventArgs(g, canvas.ClientRectangle))
+            UiTestSupport.Invoke(canvas, "OnPaint", e);
+        using (var g = Graphics.FromImage(actual))
+        {
+            g.Clear(Color.Magenta);
+            canvas.PaintBuffered(g, Rectangle.Empty);
+            for (int y = 0; y < canvas.Height; y += 137)
+                for (int x = 0; x < canvas.Width; x += 271)
+                    canvas.PaintBuffered(g, new Rectangle(x, y, 271, 137));
+        }
+        void Compare()
+        {
+            for (int y = 0; y < full.Height; y++)
+                for (int x = 0; x < full.Width; x++)
+                    if (full.GetPixel(x, y) != actual.GetPixel(x, y))
+                        Assert.Fail($"Different pixel at {x},{y}, zoom {zoom}");
+        }
+        Compare();
+        using (var g = Graphics.FromImage(actual))
+        {
+            g.Clear(Color.Magenta);
+            canvas.PaintBuffered(g, canvas.ClientRectangle);
+        }
+        Compare();
+        Assert.True(original.AsSpan().SequenceEqual(grid.RawPixels));
+    });
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern int SelectClipRgn(nint dc, nint region);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool PtVisible(nint dc, int x, int y);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SplitBrushPaintKeepsExtraInvalidationsAndRestoresClip(bool vertical)
+    {
+        using var bitmap = new Bitmap(350, 350);
+        using var g = Graphics.FromImage(bitmap);
+        var clip = new Rectangle(11, 17, vertical ? 123 : 301, vertical ? 301 : 123);
+        var start = new Rectangle(clip.Location, new Size(37, 39));
+        var end = new Rectangle(clip.Right - 41, clip.Bottom - 29, 41, 29);
+        var extra = new Rectangle(clip.Left + clip.Width / 3, clip.Top + clip.Height / 3, 7, 7);
+        using var region = new Region(start);
+        region.Union(end);
+        region.Union(extra);
+        var handle = region.GetHrgn(g);
+        var dc = g.GetHdc();
+        try
+        {
+            Assert.False(CanvasControl.TrySplitPaintBounds(dc, clip, out _, out _));
+            Assert.Equal(3, SelectClipRgn(dc, handle));
+            Assert.True(CanvasControl.TrySplitPaintBounds(dc, clip, out var a, out var b));
+            Assert.False(a.IntersectsWith(b));
+            for (int y = clip.Top; y < clip.Bottom; y++)
+                for (int x = clip.Left; x < clip.Right; x++)
+                {
+                    bool visible = start.Contains(x, y) || end.Contains(x, y) || extra.Contains(x, y);
+                    Assert.Equal(visible, PtVisible(dc, x, y));
+                    if (visible) Assert.True(a.Contains(x, y) || b.Contains(x, y));
+                }
+        }
+        finally
+        {
+            SelectClipRgn(dc, 0);
+            g.ReleaseHdc(dc);
+            region.ReleaseHrgn(handle);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "UiHost")]
+    public void NewStrokeBeforeDeferredCaptureCallbackPreservesBothEdits(bool normalRelease) => UiTestSupport.RunInSta(() =>
+    {
+        using var form = new MainForm(64, 64);
+        var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
+        canvas.SetZoom(16);
+        canvas.Tool = ToolKind.Pencil;
+        canvas.BrushSize = 2;
+        _ = canvas.Handle;
+        int commits = 0;
+        canvas.EditCommitted += _ => commits++;
+        var grid = UiTestSupport.ActiveGrid(form);
+        var before = grid.Snapshot();
+        canvas.CurrentColor = 0x55123456;
+        MouseDown(canvas, 16, 16);
+        MouseMove(canvas, 48, 16);
+        var first = grid.Snapshot();
+        UiTestSupport.Invoke(canvas, "OnMouseCaptureChanged", EventArgs.Empty);
+        if (normalRelease) MouseUp(canvas, 48, 16);
+        canvas.CurrentColor = 0x77112233;
+        MouseDown(canvas, 240, 160);
+        Application.DoEvents();
+        Assert.True(canvas.InteractionInProgress);
+        Assert.Equal(1, commits);
+        MouseMove(canvas, 272, 160);
+        MouseUp(canvas, 272, 160);
+        var second = grid.Snapshot();
+        Assert.Equal(2, commits);
+        Assert.Equal(0x55123456, grid.Get(1, 1));
+        Assert.Equal(0x77112233, grid.Get(15, 10));
+        UiTestSupport.Invoke(form, "DoUndo");
+        Assert.Equal(first, grid.RawPixels);
+        UiTestSupport.Invoke(form, "DoUndo");
+        Assert.Equal(before, grid.RawPixels);
+        Assert.False(form.Session.History.CanStep(false));
+        UiTestSupport.Invoke(form, "DoRedo");
+        Assert.Equal(first, grid.RawPixels);
+        UiTestSupport.Invoke(form, "DoRedo");
+        Assert.Equal(second, grid.RawPixels);
+        form.Session.Dirty = false;
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "UiHost")]
+    public void CoordinateLabelFitsAndTracksDigitChanges(bool english) => UiTestSupport.RunInSta(() =>
+    {
+        var previous = UiText.CurrentPreference;
+        try
+        {
+            using var form = new MainForm(256, 256);
+            form.SetLanguagePreference(english ? UiLanguagePreference.En : UiLanguagePreference.ZhCn, save: false);
+            form.Show();
+            Application.DoEvents();
+            var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
+            var hint = UiTestSupport.Field<Label>(form, "_statusHint");
+            foreach (int x in new[] { 0, 9, 10, 11, 98, 99, 100, 255, 9 })
+            {
+                MouseMove(canvas, x * canvas.Zoom, x * canvas.Zoom);
+                Assert.Equal(UiText.StatusCoordinates(x, x), hint.Text);
+                Assert.True(hint.Width >= TextRenderer.MeasureText(hint.Text, hint.Font).Width);
+                Assert.True(hint.Right <= hint.Parent!.ClientSize.Width);
+            }
+            UiTestSupport.Invoke(canvas, "OnMouseLeave", EventArgs.Empty);
+            Assert.Equal(UiText.StatusHintDefault, hint.Text);
+        }
+        finally { UiText.SetPreference(previous, save: false); }
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "UiHost")]
+    public void ComboPrintKeepsChromeAndSelection(bool enabled) => UiTestSupport.RunInSta(() =>
+    {
+        using var combo = new PixelComboBox { Width = 190, Enabled = enabled };
+        combo.Items.AddRange(["Alpha 1×", "像素画布 2×"]);
+        using var image = new Bitmap(combo.Width, combo.Height);
+        combo.DrawToBitmap(image, combo.ClientRectangle);
+        var background = enabled ? PixelTheme.InputBg : PixelTheme.ControlDisabledBg;
+        Assert.Equal(background.ToArgb(), image.GetPixel(5, 5).ToArgb());
+        combo.SelectedIndex = 1;
+        UiTestSupport.Invoke(combo, "OnMouseEnter", EventArgs.Empty);
+        combo.DrawToBitmap(image, combo.ClientRectangle);
+        Assert.Equal((enabled ? PixelTheme.Accent : PixelTheme.ChromeDivider).ToArgb(),
+            image.GetPixel(combo.Width / 2, 0).ToArgb());
+        Assert.Contains(Enumerable.Range(3, image.Height - 6), y =>
+            Enumerable.Range(8, 90).Any(x => image.GetPixel(x, y).ToArgb() != background.ToArgb()));
+        UiTestSupport.Invoke(combo, "OnMouseLeave", EventArgs.Empty);
+        combo.DrawToBitmap(image, combo.ClientRectangle);
+        Assert.Equal((enabled ? PixelTheme.ControlBorder : PixelTheme.ChromeDivider).ToArgb(),
+            image.GetPixel(combo.Width / 2, 0).ToArgb());
+    });
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void MinimizeKeepsDockSizesAndRestoreAllowsResize() => UiTestSupport.RunInSta(() =>
+    {
+        using var form = new MainForm(64, 64);
+        form.Show();
+        form.WindowState = FormWindowState.Normal;
+        Application.DoEvents();
+        var workspace = UiTestSupport.Field<Control>(form, "_canvasPanel");
+        var original = workspace.Bounds;
+        var bar = UiTestSupport.Field<Control>(form, "_commandBar");
+        int changes = 0;
+        bar.SizeChanged += (_, _) => changes++;
+        form.WindowState = FormWindowState.Minimized;
+        Application.DoEvents();
+        Assert.Equal(original, workspace.Bounds);
+        form.WindowState = FormWindowState.Normal;
+        Application.DoEvents();
+        Assert.Equal(0, changes);
+        Assert.Equal(original, workspace.Bounds);
+        form.Width += 32;
+        Application.DoEvents();
+        Assert.True(workspace.Width > original.Width);
+        Assert.True(workspace.Top >= bar.Bottom);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "UiHost")]
+    public void CoordinateChangesLeaveStatusLinksInPlace(bool english) => UiTestSupport.RunInSta(() =>
+    {
+        var previous = UiText.CurrentPreference;
+        try
+        {
+            using var form = new MainForm(256, 256);
+            form.SetLanguagePreference(english ? UiLanguagePreference.En : UiLanguagePreference.ZhCn, save: false);
+            form.Show();
+            Application.DoEvents();
+            var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
+            var hint = UiTestSupport.Field<Label>(form, "_statusHint");
+            var status = UiTestSupport.Field<Label>(form, "_statusText");
+            var update = UiTestSupport.Field<LinkLabel>(form, "_updateLink");
+            var language = UiTestSupport.Field<LinkLabel>(form, "_languageLink");
+            var links = (update.Bounds, language.Bounds);
+            int layouts = 0;
+            update.Parent!.Layout += (_, _) => layouts++;
+            foreach (int value in new[] { 1, 10, 100, 9 })
+            {
+                MouseMove(canvas, value * canvas.Zoom, value * canvas.Zoom);
+                Assert.Equal(UiText.StatusCoordinates(value, value), hint.Text);
+                Assert.Equal(links, (update.Bounds, language.Bounds));
+                Assert.Equal(update.PointToScreen(Point.Empty).X,
+                    hint.PointToScreen(new Point(hint.Width, 0)).X);
+                Assert.Equal(status.Right, hint.Left);
+            }
+            Assert.Equal(0, layouts);
+        }
+        finally { UiText.SetPreference(previous, save: false); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "UiHost")]
+    public void CoordinatesKeepWidthAcrossDigitBoundariesUntilMouseLeave(bool english) => UiTestSupport.RunInSta(() =>
+    {
+        var previous = UiText.CurrentPreference;
+        try
+        {
+            using var form = new MainForm(256, 256);
+            form.SetLanguagePreference(english ? UiLanguagePreference.En : UiLanguagePreference.ZhCn, save: false);
+            form.Show();
+            Application.DoEvents();
+            var canvas = UiTestSupport.Field<CanvasControl>(form, "_canvas");
+            var hint = UiTestSupport.Field<Label>(form, "_statusHint");
+            UiTestSupport.Invoke(canvas, "OnMouseLeave", EventArgs.Empty);
+            int original = hint.Width;
+            MouseMove(canvas, 100 * canvas.Zoom, 100 * canvas.Zoom);
+            int wide = hint.Width;
+            Assert.True(wide > original);
+            int changes = 0, layouts = 0;
+            hint.TextChanged += (_, _) => changes++;
+            hint.Parent!.Layout += (_, _) => layouts++;
+            foreach (int x in new[] { 9, 10, 10, 9, 100 })
+            {
+                MouseMove(canvas, x * canvas.Zoom, x * canvas.Zoom);
+                Assert.Equal(UiText.StatusCoordinates(x, x), hint.Text);
+                Assert.Equal(wide, hint.Width);
+            }
+            Assert.Equal(4, changes);
+            Assert.Equal(0, layouts);
+            UiTestSupport.Invoke(canvas, "OnMouseLeave", EventArgs.Empty);
+            Assert.Equal(UiText.StatusHintDefault, hint.Text);
+            Assert.Equal(original, hint.Width);
+        }
+        finally { UiText.SetPreference(previous, save: false); }
+    });
+
+    [Fact]
+    [Trait("Category", "UiHost")]
+    public void ComboChromePrintRespectsParentOffset() => UiTestSupport.RunInSta(() =>
+    {
+        using var host = new Panel { Size = new Size(330, 96), BackColor = Color.Magenta };
+        using var combo = new PixelComboBox { Location = new Point(23, 17), Width = 198 };
+        host.Controls.Add(combo);
+        combo.Items.Add("Alpha 2×");
+        combo.SelectedIndex = 0;
+        host.CreateControl();
+        using var image = new Bitmap(host.Width, host.Height);
+        host.DrawToBitmap(image, host.ClientRectangle);
+        Assert.Equal(Color.Magenta.ToArgb(), image.GetPixel(2, 2).ToArgb());
+        Assert.Equal(PixelTheme.InputBg.ToArgb(), image.GetPixel(combo.Left + 5, combo.Top + 5).ToArgb());
+        Assert.Equal(PixelTheme.ControlBorder.ToArgb(), image.GetPixel(combo.Left + 30, combo.Top).ToArgb());
+    });
+
+    [Theory]
+    [InlineData(1030, 514)]
+    [InlineData(259, 137)]
+    [InlineData(73, 113)]
+    public void DoubleZoomTilesMatchGdiAcrossAllAlphaValues(int stepX, int stepY) => UiTestSupport.RunInSta(() =>
+    {
+        var grid = new PixelGrid(515, 257);
+        for (int y = 0; y < grid.Height; y++)
+            for (int x = 0; x < grid.Width; x++)
+            {
+                int c = x / 2 & 255;
+                grid.Set(x, y, y << 24 | c << 16 | (255 - c) << 8 | ((c + 73) & 255));
+            }
+        var original = grid.Snapshot();
+        using var canvas = new CanvasControl(grid);
+        canvas.SetZoom(2);
+        using var actual = new Bitmap(canvas.Width, canvas.Height);
+        using var expected = new Bitmap(canvas.Width, canvas.Height);
+        using (var g = Graphics.FromImage(expected))
+        {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.None;
+            g.FillRectangle((Brush)UiTestSupport.Invoke(canvas, "GetCheckerBrush"), canvas.ClientRectangle);
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            g.DrawImage(canvas.NativeBitmap, canvas.ClientRectangle, 0, 0, grid.Width, grid.Height, GraphicsUnit.Pixel);
+        }
+        using (var g = Graphics.FromImage(actual))
+            for (int y = 0; y < canvas.Height; y += stepY)
+            for (int x = 0; x < canvas.Width; x += stepX)
+            {
+                var clip = Rectangle.Intersect(canvas.ClientRectangle, new Rectangle(x, y, stepX, stepY));
+                g.SetClip(clip);
+                using var e = new PaintEventArgs(g, clip);
+                UiTestSupport.Invoke(canvas, "OnPaint", e);
+            }
+        for (int y = 0; y < canvas.Height; y++)
+            for (int x = 0; x < canvas.Width; x++)
+                if (actual.GetPixel(x, y) != expected.GetPixel(x, y))
+                    Assert.Fail($"Different double zoom pixel at {x},{y}");
+        Assert.True(original.AsSpan().SequenceEqual(grid.RawPixels));
+    });
 }

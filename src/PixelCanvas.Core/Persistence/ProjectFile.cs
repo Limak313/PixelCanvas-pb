@@ -1,4 +1,4 @@
-using System.Text;
+using System.Globalization;
 using System.Text.Json;
 
 namespace PixelCanvas;
@@ -77,10 +77,11 @@ public static class ProjectFile
                     json.WriteString("name", layer.Name);
                     json.WriteBoolean("visible", layer.Visible);
                     json.WriteStartArray("pixels");
-                    var row = new StringBuilder(grid.Width * 11);
+                    var row = new char[grid.Width * 11];
                     for (int y = 0; y < grid.Height; y++)
                     {
-                        json.WriteStringValue(EncodeRow(row, layer.Grid.RawPixels, grid.Width, y));
+                        int length = EncodeRow(row, layer.Grid.RawPixels.AsSpan(y * grid.Width, grid.Width));
+                        json.WriteStringValue(row.AsSpan(0, length));
                         if (json.BytesPending >= 65536) json.Flush();
                         if (json.BytesCommitted + json.BytesPending > MaxFileBytes)
                             throw new IOException("工程文件超过大小上限。");
@@ -128,28 +129,38 @@ public static class ProjectFile
 
     internal static string[] EncodeRows(IReadOnlyList<int> pixels, int width, int height)
     {
-        var row = new StringBuilder(width * 11);
+        var row = new char[width * 11];
+        var source = pixels as int[] ?? pixels.ToArray();
         var rows = new string[height];
-        for (int y = 0; y < height; y++) rows[y] = EncodeRow(row, pixels, width, y);
+        for (int y = 0; y < height; y++)
+        {
+            int length = EncodeRow(row, source.AsSpan(y * width, width));
+            rows[y] = new string(row, 0, length);
+        }
         return rows;
     }
 
-    private static string EncodeRow(StringBuilder row, IReadOnlyList<int> pixels, int width, int y)
+    // 最坏为每像素一个 1xRRGGBBAA 和分隔符，整行复用同一缓冲区。
+    private static int EncodeRow(Span<char> row, ReadOnlySpan<int> pixels)
     {
-        row.Clear();
-        Span<char> hex = stackalloc char[8];
-        for (int x = 0; x < width;)
+        int p = 0;
+        while (!pixels.IsEmpty)
         {
-            int color = pixels[y * width + x];
-            int run = 1;
-            while (x + run < width && pixels[y * width + x + run] == color) run++;
-            if (x > 0) row.Append(',');
+            int color = pixels[0];
+            int run = pixels.IndexOfAnyExcept(color);
+            if (run < 0) run = pixels.Length;
+            if (p != 0) row[p++] = ',';
+            if (!run.TryFormat(row[p..], out int digits, provider: CultureInfo.InvariantCulture))
+                throw new InvalidOperationException();
+            p += digits;
+            row[p++] = 'x';
             uint rgba = Argb.AlphaOf(color) == 0 ? 0 : System.Numerics.BitOperations.RotateLeft((uint)color, 8);
-            rgba.TryFormat(hex, out _, "X8");
-            row.Append(run).Append('x').Append(hex);
-            x += run;
+            if (!rgba.TryFormat(row[p..], out int written, "X8", CultureInfo.InvariantCulture))
+                throw new InvalidOperationException();
+            p += written;
+            pixels = pixels[run..];
         }
-        return row.ToString();
+        return p;
     }
 
     // ---------- 载入 ----------

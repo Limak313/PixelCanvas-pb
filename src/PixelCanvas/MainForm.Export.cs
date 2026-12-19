@@ -51,7 +51,7 @@ public sealed partial class MainForm
         using var dialog = new Form
         {
             Text = UiText.GifPaletteTitle,
-            ClientSize = new Size(470, 245),
+            ClientSize = new Size(550, 294),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MinimizeBox = false,
@@ -62,7 +62,7 @@ public sealed partial class MainForm
         var auto = new RadioButton
         {
             Text = UiText.GifPaletteAuto,
-            Left = 18, Top = 18, Width = 432, Height = 24, Checked = true,
+            Left = 18, Top = 18, Width = 510, Height = 24, Checked = true,
             AccessibleName = UiText.GifPaletteAutoAccessible
         };
         var project = new RadioButton
@@ -70,21 +70,21 @@ public sealed partial class MainForm
             Text = projectUsable
                 ? UiText.GifPaletteProjectUsable(count)
                 : UiText.GifPaletteProjectTooMany(count),
-            Left = 18, Top = 52, Width = 432, Height = 24,
+            Left = 18, Top = 52, Width = 510, Height = 48,
             Enabled = projectUsable,
             AccessibleName = UiText.GifPaletteProjectAccessible
         };
         var hint = new Label
         {
             Text = UiText.GifPaletteHint,
-            Left = 18, Top = 82, Width = 432, Height = 38, ForeColor = PixelTheme.TextSecondary
+            Left = 18, Top = 104, Width = 510, Height = 62, ForeColor = PixelTheme.TextSecondary
         };
-        var ok = new PixelButton { Text = UiText.ExportButton, Left = 272, Top = 200, Width = 84, Height = 30, DialogResult = DialogResult.OK, Tone = PixelButtonTone.Primary };
-        var cancel = new PixelButton { Text = UiText.Cancel, Left = 366, Top = 200, Width = 84, Height = 30, DialogResult = DialogResult.Cancel };
-        var mode = new CheckBox { Text = UiText.IsEnglish ? "Use background" : "使用背景色", Left = 18, Top = 158, Width = 180 };
-        var picker = new Button { Text = "#FFFFFF", Left = 220, Top = 155, Width = 112, Height = 28, Enabled = false };
-        var label = new Label { Text = UiText.IsEnglish ? "Alpha threshold" : "透明阈值", Left = 18, Top = 126, Width = 180 };
-        var cutoff = new NumericUpDown { Minimum = 1, Maximum = 255, Value = 128, Left = 220, Top = 122, Width = 112, AccessibleName = label.Text };
+        var ok = new PixelButton { Text = UiText.ExportButton, Left = 352, Top = 250, Width = 84, Height = 30, DialogResult = DialogResult.OK, Tone = PixelButtonTone.Primary };
+        var cancel = new PixelButton { Text = UiText.Cancel, Left = 446, Top = 250, Width = 84, Height = 30, DialogResult = DialogResult.Cancel };
+        var mode = new CheckBox { Text = UiText.IsEnglish ? "Use background" : "使用背景色", Left = 18, Top = 206, Width = 180, Height = 28 };
+        var picker = new PixelButton { Text = "#FFFFFF", Left = 220, Top = 203, Width = 112, Height = 28, Enabled = false };
+        var label = new Label { Text = UiText.IsEnglish ? "Alpha threshold" : "透明阈值", Left = 18, Top = 174, Width = 180, Height = 28 };
+        var cutoff = new NumericUpDown { Minimum = 1, Maximum = 255, Value = 128, Left = 220, Top = 170, Width = 112, AccessibleName = label.Text };
         int matte = Color.White.ToArgb();
         picker.Click += (_, _) =>
         {
@@ -97,6 +97,7 @@ public sealed partial class MainForm
         dialog.Controls.AddRange([auto, project, hint, label, cutoff, mode, picker, ok, cancel]);
         dialog.AcceptButton = ok; dialog.CancelButton = cancel;
         PixelTheme.ApplyThemeTree(dialog);
+        DialogLayout.Fixed(dialog);
         if (dialog.ShowDialog(this) != DialogResult.OK) return false;
         threshold = (int)cutoff.Value;
         if (mode.Checked) background = matte;

@@ -394,4 +394,22 @@ public class ProjectFileTests
         Assert.Null(ProjectFile.TryLoad(path, out var error));
         Assert.Contains("动画帧", error, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RowEncodingPreservesMaxWidthAlphaAndRunLengths()
+    {
+        var grid = new PixelGrid(ProjectFile.MaxSide, 3);
+        var items = new List<string>();
+        for (int x = 0; x < grid.Width; x++)
+        {
+            int color = (x & 1) == 0 ? 0x00123456 : unchecked((int)0xAB123456);
+            grid.Set(x, 0, color);
+            grid.Set(x, 1, 0x01445566);
+            items.Add((x & 1) == 0 ? "1x00000000" : "1x123456AB");
+        }
+        grid.Set(1023, 2, -1);
+        var expected = new[] { string.Join(",", items), "1024x44556601", "1023x00000000,1xFFFFFFFF" };
+        Assert.Equal(expected, ProjectFile.EncodeRows(grid));
+        Assert.Equal(expected, ProjectFile.EncodeRows(grid.RawPixels.ToList(), grid.Width, grid.Height));
+    }
 }

@@ -15,6 +15,8 @@ internal static class Program
 
         try
         {
+            if (args is ["--actor-worker"]) { ActorQueue.Drain(ActorPipeline.Process); return; }
+            ActorQueue.Resume(true);
             UiText.ReloadFromSettings();
             int width = 32, height = 32;
             string? initialProjectPath = null;
@@ -36,7 +38,7 @@ internal static class Program
         }
         catch (Exception exception)
         {
-            CrashHandler.Handle(exception, "Program.Main", terminate: true);
+            CrashHandler.Handle(exception, "Program.Main", terminate: true, showDialog: args is not ["--actor-worker"]);
         }
     }
 }

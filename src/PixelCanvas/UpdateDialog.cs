@@ -29,11 +29,11 @@ internal sealed class UpdateDialog : Form
         Font = UiText.CreateUiFont(9F);
         PixelTheme.ApplyDarkTitleBar(this);
 
-        var header = new Panel { Dock = DockStyle.Top, Height = 96, Padding = new Padding(24, 16, 24, 0), BackColor = PixelTheme.ChromeBg };
+        var header = new Panel { Dock = DockStyle.Top, Height = 102, Padding = new Padding(24, 16, 24, 0), BackColor = PixelTheme.ChromeBg };
         var title = new Label
         {
             Text = hasUpdate ? UiText.UpdateDialogNewVersion(info!.Version) : UiText.UpdateDialogUpToDate(currentVersion),
-            Dock = DockStyle.Top, Height = 34,
+            Dock = DockStyle.Top, Height = 40,
             Font = new Font(Font.FontFamily, 15F, FontStyle.Bold),
             ForeColor = PixelTheme.AccentBright,
         };
@@ -42,7 +42,7 @@ internal sealed class UpdateDialog : Form
             Text = hasUpdate
                 ? UiText.UpdateDialogSubtitleAvailable(currentVersion, info!.Installer.Name, FormatSize(info.Installer.Size))
                 : UiText.UpdateDialogSubtitleSource(UpdateService.DefaultRepository),
-            Dock = DockStyle.Top, Height = 24,
+            Dock = DockStyle.Top, Height = 40,
             ForeColor = PixelTheme.TextSecondary,
         };
         header.Controls.Add(subtitle);
@@ -100,7 +100,7 @@ internal sealed class UpdateDialog : Form
         {
             Text = UiText.UpdateDialogOpenCrashReports,
             AutoSize = true,
-            Location = new Point(24 + releaseLink.PreferredWidth + 24, 40),
+            Location = new Point(218, 40),
             LinkColor = PixelTheme.TextSecondary,
             ActiveLinkColor = Color.White,
             VisitedLinkColor = PixelTheme.TextSecondary,
@@ -132,6 +132,7 @@ internal sealed class UpdateDialog : Form
         if (notesPanel is not null) Controls.Add(notesPanel);
         Controls.Add(footer);
         Controls.Add(header);
+        DialogLayout.Fixed(this, minimumContentHeight: hasUpdate ? 300 : 220);
     }
 
     private static PixelButton MakeButton(string text, int width, PixelButtonTone tone = PixelButtonTone.Default) => new()

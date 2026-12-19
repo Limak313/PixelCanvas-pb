@@ -12,11 +12,11 @@ Codex 桌面插件使用其自身的插件管理方式；独立部署包与 Code
 
 ## 工具入口
 
-新版 MCP 服务将 83 个操作分为七个入口：`pixelcanvas_canvas`（窗口与画布）、`pixelcanvas_draw`（绘画与读取）、`pixelcanvas_layers`（图层与选区）、`pixelcanvas_animation`（动画）、`pixelcanvas_settings`（视图、参考图与调色板）、`pixelcanvas_files`（保存与导出）和 `pixelcanvas_project`（工程文件）。第八个工具 `pixelcanvas_tool_info` 用于查询操作的完整参数 schema。每个操作只会出现在一个入口的 `action` 枚举里，`pixelcanvas_tool_info` 的枚举是它们的并集。
+新版 MCP 服务将 84 个操作分为七个入口：`pixelcanvas_canvas`（窗口与画布）、`pixelcanvas_draw`（绘画与读取）、`pixelcanvas_layers`（图层与选区）、`pixelcanvas_animation`（动画）、`pixelcanvas_settings`（视图、参考图与调色板）、`pixelcanvas_files`（保存与导出）和 `pixelcanvas_project`（工程文件）。第八个工具 `pixelcanvas_tool_info` 用于查询操作的完整参数 schema。每个操作只会出现在一个入口的 `action` 枚举里，`pixelcanvas_tool_info` 的枚举是它们的并集。
 
 先从分组工具的描述中选择操作名，再用 `pixelcanvas_tool_info` 的 `action` 查询参数。调用分组工具时将原操作名放在 `action`，原参数对象放在 `arguments`，例如 `pixelcanvas_project` 的参数为 `{"action":"project_info","arguments":{"path":"C:\\art\\example.pxproj"}}`。下文列出的原名称均是操作名。为兼容已有客户端，服务仍接受直接使用原名称的调用，但不会在 `tools/list` 中列出这些旧名称。客户端通常需要重启或刷新 MCP 工具列表才能看到新入口；已安装的旧版本插件或部署包不会自动更新。
 
-分组描述只列出“用途 + 动作名 + 示例”，完整参数与限制统一由 `pixelcanvas_tool_info` 提供，避免 `tools/list` 携带全部 83 段说明。省略 `canvas_` / `project_` 前缀的写法在唯一匹配时可直接使用（如 `export_svg`）；多义时（如 `export_png` 同时属于画布与磁盘工程）会返回候选，要求带完整前缀。选错分组时会提示动作实际所属的工具，拼错动作时会给出最接近的候选。
+分组描述只列出“用途 + 动作名 + 示例”，完整参数与限制统一由 `pixelcanvas_tool_info` 提供，避免 `tools/list` 携带全部 84 段说明。省略 `canvas_` / `project_` 前缀的写法在唯一匹配时可直接使用（如 `export_svg`）；多义时（如 `export_png` 同时属于画布与磁盘工程）会返回候选，要求带完整前缀。选错分组时会提示动作实际所属的工具，拼错动作时会给出最接近的候选。
 
 Windows 下提供完整 8 个分组工具。Linux/macOS 没有实时画布宿主，`tools/list` 只返回 `pixelcanvas_project` 与 `pixelcanvas_tool_info`，`tool_info` 的枚举也只包含 `project_*` 动作；直接调用实时画布工具仍会得到明确的 Windows 平台错误，不会静默失败。
 
@@ -108,3 +108,28 @@ dotnet test tests/PixelCanvas.Core.Tests/PixelCanvas.Core.Tests.csproj -c Releas
 `open_canvas` 和 `create_artwork` 可设置 `reuse_existing=true`，复用新版软件中尺寸相同、未修改、未命名的单帧单层空白画布。没有可复用窗口时新建；多个候选时返回 `candidates`，可再次调用并指定 `process_id`。指定窗口不可用时返回错误，不自动替换目标。明确要求新窗口时 `open_canvas` 可使用 `force_new=true`，不可与复用同时使用。组合工具在实际绘制前再次检查状态与尺寸，以保护期间被修改的画布。
 
 默认产出根目录优先级：`PIXELCANVAS_OUTPUT_DIR` 环境变量 > 当前目录含 `PixelCanvas.slnx` 时使用其下 `output` > 用户文档目录的 `PixelCanvas\output`。单帧和多帧 `.pxproj` 工程放入 `工程`，普通 PNG 放入 `PNG`，GIF 和精灵表 PNG 放入 `动画`。相应保存和导出对话框使用这些默认目录；已有工程的普通保存仍使用原路径。MCP 在新工程或导出操作省略输出路径时自动生成唯一文件名，并在结果中返回实际路径。指定路径及导出预设中指定的目录优先，不覆盖已有输出。可通过绝对路径环境变量 `PIXELCANVAS_OUTPUT_DIR` 覆盖输出**根目录**；例如设置为 `D:\像素出图`，PNG 会写入 `D:\像素出图\PNG`，不要将变量设置为 `PNG` 子目录。运行中画布沿用自身启动时的环境变量，修改服务配置不会改变已打开的画布；需从新服务启动新画布。工程文件操作则使用服务进程的环境变量。
+
+## 角色批处理
+
+Windows 下通过 `pixelcanvas_animation` 调用 `actor_batch`。示例将两张 4 列 2 行图集加工到独立文件夹。
+
+```json
+{
+  "action": "actor_batch",
+  "arguments": {
+    "command": "submit",
+    "inputs": ["D:/Art/Knight.png", "D:/Art/Mage.png"],
+    "output_path": "D:/Game/Actors",
+    "options": {
+      "background": "Auto", "layout": "Grid", "cols": 4, "rows": 2,
+      "group": "Row", "mode": "Smart", "preset": "Auto",
+      "width": 64, "height": 64, "preview": false
+    }
+  }
+}
+```
+
+- 用 `list` 查询队列。用 `status`、`pause`、`retry` 或 `cancel` 搭配 `id` 操作单个角色。暂停后用 retry 恢复。重试会重新处理原输入，若输入已变更请重新提交。
+- `preview: true` 只生成待确认工程。检查 Review 报告中的工程，人工修正后保存到独立位置，再将该角色工程作为输入提交。已保存的角色工程直接使用已有加工结果。
+- `layout` 可用 Free、Bands 或 Grid。模板编号 0–3 对应 RPG、四方向、横版和八方向。Custom 模式使用 anchorX、anchorY。输出尺寸控制画布，不能等同于自动缩放角色。
+- 导出有冲突时不会自动覆盖，改用新目录或通过桌面端核对。参见[工作台说明](Actors.md)。

@@ -22,7 +22,7 @@ internal sealed class FrameTimeline : Control
     internal FrameTimeline()
     {
         DoubleBuffered = true; Height = 92; AccessibleName = UiText.FrameTimelineControlAccessible;
-        SetStyle(ControlStyles.Selectable, true); TabStop = true;
+        SetStyle(ControlStyles.Selectable | ControlStyles.Opaque, true); TabStop = true;
         Cursor = Cursors.Hand;
     }
 
@@ -55,10 +55,87 @@ internal sealed class FrameTimeline : Control
         }
     }
 
-    internal void InvalidateSelected()
+    private int _pendingCell = -1;
+    private bool _thumbnailOnly;
+
+    private static Size ThumbnailSize(int width, int height)
     {
-        if ((uint)SelectedFrame < (uint)Frames.Count && _thumbnails.Remove(Frames[SelectedFrame], out var image)) image.Dispose();
-        InvalidateCell(SelectedFrame);
+        int longest = Math.Max(width, height);
+        return new Size(Math.Max(1, 48 * width / longest), Math.Max(1, 48 * height / longest));
+    }
+
+    // 与 GetThumbnail 的向下取整采样对应，左右边界都用向上取整反求。
+    private static Rectangle SampleBounds(int width, int height, Size size, Rectangle region)
+    {
+        static int Start(int value, int length, int count) => (value * count + length - 1) / length;
+        region.Intersect(new Rectangle(0, 0, width, height));
+        int left = Start(region.Left, width, size.Width), top = Start(region.Top, height, size.Height);
+        int right = Start(region.Right, width, size.Width), bottom = Start(region.Bottom, height, size.Height);
+        return left >= right || top >= bottom ? Rectangle.Empty : Rectangle.FromLTRB(left, top, right, bottom);
+    }
+
+    internal static bool SamplesRegion(int width, int height, Rectangle region) =>
+        !SampleBounds(width, height, ThumbnailSize(width, height), region).IsEmpty;
+
+    private static Rectangle ThumbnailBounds(int index, Size size) =>
+        new(index * CellWidth + (CellWidth - size.Width) / 2, 10 + (52 - size.Height) / 2, size.Width, size.Height);
+
+    internal void InvalidateSelected(Rectangle region = default)
+    {
+        int index = SelectedFrame;
+        if ((uint)index >= (uint)Frames.Count) return;
+        if (!region.IsEmpty)
+        {
+            var frame = Frames[index];
+            var grid = frame.Layers[0].Grid;
+            var size = ThumbnailSize(grid.Width, grid.Height);
+            var samples = SampleBounds(grid.Width, grid.Height, size, region);
+            if (samples.IsEmpty) return;
+            // 少量采样点直接更新已有位图。大面积修改仍合并到下次绘制统一重建。
+            if (samples.Width * samples.Height <= 4 && _thumbnails.TryGetValue(frame, out var cached) &&
+                cached.Size == size)
+            {
+                for (int y = samples.Top; y < samples.Bottom; y++)
+                for (int x = samples.Left; x < samples.Right; x++)
+                {
+                    int source = y * grid.Height / size.Height * grid.Width + x * grid.Width / size.Width;
+                    int color = CheckerColor(x, y);
+                    foreach (var layer in frame.Layers)
+                        if (layer.Visible) color = Argb.Over(layer.Grid.RawPixels[source], color);
+                    cached.SetPixel(x, y, Color.FromArgb(color));
+                }
+                // 同一帧只请求一次缩略图重绘，仍允许后续修改扩大到整张卡片。
+                if (_pendingCell == index) return;
+                if (IsHandleCreated && Visible)
+                {
+                    _pendingCell = index;
+                    _thumbnailOnly = true;
+                }
+                Invalidate(ThumbnailBounds(index, size));
+                return;
+            }
+        }
+        // 完整刷新时淘汰缩略图，包括重绘前被其他调用方重新生成的缓存。
+        if (_thumbnails.Remove(Frames[index], out var image)) image.Dispose();
+        if (_pendingCell == index && !_thumbnailOnly) return;
+        if (IsHandleCreated && Visible)
+        {
+            _pendingCell = index;
+            _thumbnailOnly = false;
+        }
+        InvalidateCell(index);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _pendingCell = -1;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        _pendingCell = -1;
+        base.OnVisibleChanged(e);
     }
 
     private void InvalidateCell(int index)
@@ -73,25 +150,34 @@ internal sealed class FrameTimeline : Control
         Invalidate();
     }
 
+    private static readonly int Light = Color.White.ToArgb(), Dark = Color.LightGray.ToArgb();
+
+    private static int CheckerColor(int x, int y) =>
+        (x / 5 + y / 5) % 2 == 0 ? Light : Dark;
+
     internal Bitmap GetThumbnail(AnimationFrame frame)
     {
         if (_thumbnails.TryGetValue(frame, out var image)) return image;
 
         var grid = frame.Layers[0].Grid;
-        int maxSide = Math.Max(grid.Width, grid.Height);
-        int width = Math.Max(1, 48 * grid.Width / maxSide);
-        int height = Math.Max(1, 48 * grid.Height / maxSide);
+        var size = ThumbnailSize(grid.Width, grid.Height);
+        int width = size.Width, height = size.Height;
         int[] pixels = new int[width * height];
+        Span<int> columns = stackalloc int[width]; // 缩略图最长边为 48
+        for (int x = 0; x < width; x++) columns[x] = x * grid.Width / width;
         var visible = frame.Layers.Where(layer => layer.Visible).ToArray();
         for (int y = 0; y < height; y++)
+        {
+            int row = y * grid.Height / height * grid.Width;
             for (int x = 0; x < width; x++)
             {
-                int source = (y * grid.Height / height) * grid.Width + x * grid.Width / width;
-                int color = ((x / 5 + y / 5) % 2 == 0 ? Color.White : Color.LightGray).ToArgb();
+                int source = row + columns[x];
+                int color = CheckerColor(x, y);
                 foreach (var layer in visible)
                     if (layer.Grid.RawPixels[source] != Argb.Transparent) color = Argb.Over(layer.Grid.RawPixels[source], color);
                 pixels[y * width + x] = color;
             }
+        }
         image = ImageImport.BitmapFromPixels(pixels, new Size(width, height));
         _thumbnails.Add(frame, image);
         return image;
@@ -130,14 +216,29 @@ internal sealed class FrameTimeline : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        // 绘制回调内也可能发生编辑，先允许下一次失效通知。
+        _pendingCell = -1;
         base.OnPaint(e);
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.None;
         g.PixelOffsetMode = PixelOffsetMode.None;
+        // 缩略图已合成不透明棋盘底色，完全覆盖该裁剪区时无需重画卡片及文字。
+        int current = SelectedFrame;
+        if (e.ClipRectangle.Width <= 48 && e.ClipRectangle.Height <= 48 &&
+            (uint)current < (uint)Frames.Count && _thumbnails.TryGetValue(Frames[current], out var thumbnail))
+        {
+            var bounds = ThumbnailBounds(current, thumbnail.Size);
+            if (bounds.Contains(e.ClipRectangle))
+            {
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.DrawImageUnscaled(thumbnail, bounds.Location);
+                return;
+            }
+        }
         g.Clear(PixelTheme.ChromeBg);
 
         int first = Math.Max(0, e.ClipRectangle.Left / CellWidth);
-        int last = Math.Min(Frames.Count - 1, e.ClipRectangle.Right / CellWidth);
+        int last = Math.Min(Frames.Count - 1, (e.ClipRectangle.Right - 1) / CellWidth);
         for (int i = first; i <= last; i++)
         {
             var frame = Frames[i];
@@ -167,7 +268,7 @@ internal sealed class FrameTimeline : Control
 
             var image = GetThumbnail(frame);
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
-            g.DrawImageUnscaled(image, slot.X + (slot.Width - image.Width) / 2, slot.Y + (slot.Height - image.Height) / 2);
+            g.DrawImageUnscaled(image, ThumbnailBounds(i, image.Size).Location);
 
             using (var slotBorder = new Pen(selected ? PixelTheme.AccentBright : PixelTheme.CardBorderDark))
                 g.DrawRectangle(slotBorder, slot.X, slot.Y, slot.Width - 1, slot.Height - 1);

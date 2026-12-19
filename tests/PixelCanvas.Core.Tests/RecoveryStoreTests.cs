@@ -123,4 +123,181 @@ public sealed class RecoveryStoreTests
         Assert.False(File.Exists(abandonedStage));
         Assert.True(File.Exists(unrelated));
     }
+
+    [Fact]
+    public async Task LargeCaptureValidatesBeforeReadingLiveFramesAfterAllocation()
+    {
+        var grid = new PixelGrid(1024, 1024);
+        var frames = new List<AnimationFrame> { new([new Layer("a", grid), new Layer("b", grid)]) };
+        var result = await RecoveryStore.CaptureAsync(frames, ["112233"], 0, 8, () =>
+        {
+            frames.Clear();
+            return false;
+        });
+        Assert.Null(result);
+        Assert.Empty(frames);
+    }
+
+    [Fact]
+    public async Task ConcurrentEditsDoNotChangePublishedPixelsOrUndoGeneration()
+    {
+        using var dir = new TempDir();
+        var path = dir.File("live.pxproj");
+        var grid = new PixelGrid(1024, 1024);
+        var layer = new Layer("paint", grid);
+        var frames = new[] { new AnimationFrame([layer, new Layer("hidden", new PixelGrid(1024, 1024), false)]) };
+        var stroke = new StrokeSnapshot();
+        PaintOps.ApplyBrush(grid, 512, 512, 32, 0x74561234, true, true, stroke);
+        stroke.Commit(layer.History, grid.RawPixels, History.NextSeq());
+        var expected = grid.Snapshot();
+        var store = new RecoveryStore();
+        var copy = await RecoveryStore.CaptureAsync(frames, ["112233"], 0, 8, () => true);
+        Assert.NotNull(copy);
+        var write = Task.Run(() => store.Write(path, copy, store.Epoch));
+        layer.History.ApplyTo(grid, false);
+        Array.Fill(grid.RawPixels, 0x12345678);
+        Assert.True(await write);
+        var result = Assert.IsType<ProjectFile.LoadResult>(ProjectFile.TryLoad(path, out _));
+        Assert.Equal(expected, result.Grid.RawPixels);
+        Assert.False(result.Layers[1].Visible);
+        Assert.True(UndoJournal.TryLoad(Path.ChangeExtension(path, ".undo"), result.Frames, out int steps, result.RecoveryGeneration));
+        Assert.Equal(1, steps);
+        result.Layers[0].History.ApplyTo(result.Grid, false);
+        Assert.False(result.Grid.RawPixels.AsSpan().ContainsAnyExcept(0));
+    }
+
+    [Fact]
+    public async Task PreparedCaptureRejectsChangedDimensionsOrMissingBuffers()
+    {
+        var frames = new[] { new AnimationFrame([new Layer("a", new PixelGrid(12, 8))]) };
+        Assert.Null(await RecoveryStore.CopyAsync(frames, ["112233"], 0, 8, () => true,
+            [new PixelGrid(8, 12)], allowYield: false));
+        Assert.Null(await RecoveryStore.CopyAsync(frames, ["112233"], 0, 8, () => true,
+            [], allowYield: true));
+        Assert.Null(await RecoveryStore.CopyAsync(frames, ["112233"], 0, 8, () => false,
+            [new PixelGrid(12, 8)], allowYield: false));
+    }
+
+    [Fact]
+    public async Task PreparedCaptureUsesLatestCompleteVersionAndOwnsItsPixels()
+    {
+        var layer = new Layer("a", new PixelGrid(1024, 1024));
+        var frames = new[] { new AnimationFrame([layer, new Layer("b", new PixelGrid(1024, 1024))]) };
+        var buffers = await RecoveryStore.PrepareAsync(frames);
+        Assert.NotNull(buffers);
+        layer.History.Commit(layer.Grid.Snapshot());
+        layer.Grid.Set(100, 200, 0x50403020);
+        frames[0].Tag = "changed";
+        var snapshot = await RecoveryStore.CopyAsync(frames, ["ABCDEF"], 0, 12, () => true, buffers, allowYield: false);
+        Assert.NotNull(snapshot);
+        layer.History.ApplyTo(layer.Grid, false);
+        Assert.Equal(0, layer.Grid.Get(100, 200));
+        Assert.Equal(0x50403020, snapshot.Frames[0].Layers[0].Grid.Get(100, 200));
+        Assert.Equal("changed", snapshot.Frames[0].Tag);
+        Assert.Equal(12, snapshot.Fps);
+        Assert.Equal(0, Assert.Single(snapshot.History[0][0].Undo).Pixels[200 * 1024 + 100]);
+    }
+
+    [Fact]
+    public void BothJournalTailsKeepStackOrderAndRemainImmutable()
+    {
+        var layer = new Layer("ink", new PixelGrid(8, 8));
+        for (int i = 0; i < 60; i++)
+        {
+            layer.History.CommitPatch([i, 0], History.NextSeq());
+            layer.Grid.RawPixels[i] = i + 1;
+        }
+        for (int i = 0; i < 30; i++) layer.History.ApplyTo(layer.Grid, false);
+        var saved = UndoJournal.Capture([new AnimationFrame([layer])])[0][0];
+        Assert.Equal(Enumerable.Range(10, 20), saved.Undo.Select(x => x.Pixels[0]));
+        Assert.Equal(Enumerable.Range(30, 20).Reverse(), saved.Redo.Select(x => x.Pixels[0]));
+        for (int i = 0; i < 30; i++) layer.History.ApplyTo(layer.Grid, true);
+        for (int i = 0; i < 60; i++) layer.History.ApplyTo(layer.Grid, false);
+        Assert.All(saved.Undo, x => Assert.Equal(0, x.Pixels[1]));
+        Assert.All(saved.Redo, x => Assert.Equal(x.Pixels[0] + 1, x.Pixels[1]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetryFreezesActiveLayerAndHistoryButRejectsOtherChanges(bool switched)
+    {
+        var active = new Layer("ink", new PixelGrid(64, 64));
+        var other = new Layer("base", new PixelGrid(64, 64), false);
+        var frames = new[] { new AnimationFrame([other, active], 1) };
+        active.History.CommitPatch([0, 0], History.NextSeq());
+        active.Grid.Set(0, 0, 0x70112233);
+        other.Grid.Set(0, 0, 0x45123456);
+        string[] palette = ["123456"];
+        int checks = 0;
+        bool Valid()
+        {
+            if (++checks == 1)
+            {
+                Thread.Sleep(5); // 使下一图层跨越分片边界
+                return true;
+            }
+            if (switched)
+            {
+                frames[0].Layers.Clear();
+                return false;
+            }
+            active.History.ApplyTo(active.Grid, false);
+            active.Grid.Set(0, 0, 0x10203040);
+            palette[0] = "FFFFFF";
+            return true;
+        }
+        var snapshot = await RecoveryStore.CopyAsync(frames, palette, 0, 8, Valid,
+            [new PixelGrid(64, 64), new PixelGrid(64, 64)], allowYield: true, freeze: active.Grid);
+        Assert.Equal(2, checks);
+        if (switched) { Assert.Null(snapshot); return; }
+        Assert.NotNull(snapshot);
+        Assert.Equal("123456", snapshot.Palette[0]);
+        Assert.Equal(0x70112233, snapshot.Frames[0].Layers[1].Grid.Get(0, 0));
+        Assert.Equal(0x45123456, snapshot.Frames[0].Layers[0].Grid.Get(0, 0));
+        Assert.False(snapshot.Frames[0].Layers[0].Visible);
+        Assert.Equal(new[] { 0, 0 }, Assert.Single(snapshot.History[0][1].Undo).Pixels);
+        Assert.Empty(snapshot.History[0][1].Redo);
+    }
+
+    [Fact]
+    public async Task ForcedCaptureOwnsEveryLayerAcrossSubsequentStructuralChanges()
+    {
+        var frames = Enumerable.Range(0, 4).Select(i => new AnimationFrame(
+            [new Layer("base", new PixelGrid(512, 512)), new Layer("ink", new PixelGrid(512, 512), false)], 1)
+            { Tag = $"frame-{i}" }).ToList();
+        var buffers = await RecoveryStore.PrepareAsync(frames);
+        Assert.NotNull(buffers);
+        int n = 0;
+        foreach (var layer in frames.SelectMany(f => f.Layers))
+        {
+            layer.History.Commit(layer.Grid.Snapshot());
+            Array.Fill(layer.Grid.RawPixels, 0x70123450 + n++);
+        }
+        var copy = await RecoveryStore.CopyAsync(frames, ["121212"], 2, 12, () => true, buffers, allowYield: false);
+        Assert.NotNull(copy);
+        foreach (var layer in frames.SelectMany(f => f.Layers)) layer.History.ApplyTo(layer.Grid, false);
+        frames.Clear();
+        Assert.Equal(2, copy.ActiveFrame);
+        for (int i = 0; i < 8; i++)
+        {
+            var frame = copy.Frames[i / 2];
+            Assert.Equal($"frame-{i / 2}", frame.Tag);
+            Assert.Equal(i % 2 == 0, frame.Layers[i % 2].Visible);
+            Assert.False(frame.Layers[i % 2].Grid.RawPixels.AsSpan().ContainsAnyExcept(0x70123450 + i));
+            var undo = Assert.Single(copy.History[i / 2][i % 2].Undo);
+            Assert.False(undo.Pixels.AsSpan().ContainsAnyExcept(0));
+        }
+    }
+
+    [Fact]
+    public async Task ForcedCaptureRejectsStaleVersionAndMismatchedLastLayer()
+    {
+        var layers = Enumerable.Range(0, 5).Select(i => new Layer($"L{i}", new PixelGrid(8, 8))).ToList();
+        var buffers = layers.Select(_ => new PixelGrid(8, 8)).ToArray();
+        var frames = new[] { new AnimationFrame(layers) };
+        Assert.Null(await RecoveryStore.CopyAsync(frames, [], 0, 8, () => false, buffers, allowYield: false));
+        buffers[^1] = new PixelGrid(4, 16);
+        Assert.Null(await RecoveryStore.CopyAsync(frames, [], 0, 8, () => true, buffers, allowYield: false));
+    }
 }

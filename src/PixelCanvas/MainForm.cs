@@ -34,8 +34,8 @@ public sealed partial class MainForm : Form
     private Action<bool> _setLeftVisible = null!, _setRightVisible = null!, _setBottomVisible = null!;
     private readonly string? _initialProjectPath;
     private readonly string? _preferencesRoot;
-    private readonly ToolTip _toolTip = new();
-    private readonly ToolTip _workspaceTip = new() { Active = false, UseFading = false, UseAnimation = false };
+    private readonly ToolTip _toolTip = PopupLayout.CreateTip();
+    private readonly ToolTip _workspaceTip = PopupLayout.CreateTip(active: false);
     private Point? _workspaceTipOrigin;
     private readonly Dictionary<ToolKind, Button> _toolButtons = new();
     private FlowLayoutPanel _paletteFlow = null!;
@@ -44,7 +44,8 @@ public sealed partial class MainForm : Form
     private readonly List<Button> _swatches = new();
     private ComboBox _scaleCombo = null!;
     private ComboBox _placementCombo = null!;
-    private Label? _statusText, _statusHint;
+    private Label? _statusText;
+    private StatusHintLabel? _statusHint;
     private readonly System.Windows.Forms.Timer _alphaNoticeTimer = new() { Interval = 6500 };
     private Panel _gradientPreview = null!;
     private Bitmap? _brandIcon;
@@ -69,7 +70,7 @@ public sealed partial class MainForm : Form
 
         Text = TitleText();
         ClientSize = new Size(1280, 720);
-        MinimumSize = new Size(960, 600);
+        MinimumSize = EditorMinimum(DeviceDpi, Screen.FromPoint(Cursor.Position).WorkingArea.Size);
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         try
@@ -83,6 +84,7 @@ public sealed partial class MainForm : Form
         PixelTheme.ApplyDarkTitleBar(this);
 
         BuildUi();
+        WindowRequest.Track(this, EditorMinimum, FitEditor);
         RefreshLayerList();
         RebuildPaletteUi();
         UpdateUndoButtons();
@@ -97,15 +99,23 @@ public sealed partial class MainForm : Form
         _autosaveTimer.Tick += async (_, _) => await AutosaveAsync();
     }
 
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        // 最小化时客户区会暂时归零。保留上一次有效的停靠布局，恢复时按实际尺寸重新布局。
+        if (WindowState == FormWindowState.Minimized && (ClientSize.Width == 0 || ClientSize.Height == 0))
+            return;
+        base.OnLayout(e);
+    }
+
     private string TitleText() =>
         $"PixelCanvas - {(_projectPath is null ? UiText.Untitled : Path.GetFileName(_projectPath))}{(_dirty ? "*" : "")}";
 
     private void UpdateTitle() => Text = TitleText();
 
-    private void SetDirty()
+    private void SetDirty(Rectangle region = default)
     {
         _editRevision++;
-        _timeline?.InvalidateSelected();
+        _timeline?.InvalidateSelected(region);
         if (_dirty) return;
         _dirty = true;
         UpdateTitle();
@@ -140,7 +150,10 @@ public sealed partial class MainForm : Form
             UpdateCanvasPlacement();
         };
         _canvas.SizeChanged += (_, _) => UpdateCanvasPlacement();
-        _canvas.MouseEnter += (_, _) => _canvas.Focus();
+        _canvas.MouseEnter += (_, _) =>
+        {
+            if (!_canvas.Focused) _canvas.Focus();
+        };
         _canvas.MouseWheel += CanvasMouseWheel;
         _canvas.ZoomChanged += UpdateStatus;
         _canvas.MouseMove += (_, e) =>
@@ -148,7 +161,8 @@ public sealed partial class MainForm : Form
             if (_statusHint is null || _alphaNoticeTimer.Enabled) return;
             int x = Math.Clamp(e.X / _canvas.Zoom, 0, ActiveGrid.Width - 1);
             int y = Math.Clamp(e.Y / _canvas.Zoom, 0, ActiveGrid.Height - 1);
-            _statusHint.Text = UiText.StatusCoordinates(x, y);
+            string text = UiText.StatusCoordinates(x, y);
+            _statusHint.ShowCoordinates(text);
         };
         _canvas.MouseLeave += (_, _) => { if (_statusHint is not null && !_alphaNoticeTimer.Enabled) _statusHint.Text = UiText.StatusHintDefault; };
         _canvas.ImageAlphaQuantized += ShowAlphaNotice;
@@ -170,15 +184,22 @@ public sealed partial class MainForm : Form
         _canvas.MouseWheel += DismissWorkspaceTip;
         Deactivate += DismissWorkspaceTip;
         _canvas.ColorPicked += SetCurrentColor;   // 统一入口：画布 / 调色板 / 预览同步
-        _canvas.PixelsChanged += () => SetDirty();
-        _canvas.SelectionChanged += () => { UpdateSelectionButtons(); UpdateStatus(); };
-        _canvas.CompositeUpdated += RefreshLivePreviewPixels;
-        _previewTimer.Tick += (_, _) => AdvancePreviewPlayback(_previewPlayClock.ElapsedMilliseconds);
-        _canvas.StrokeCommitted += before =>
+        _canvas.PixelRegionChanged += region =>
         {
-            if (!_canvas.LastStrokeChanged) return;
-            CommitPixelChange(ActiveLayer, before);
-            UpdateUndoButtons();
+            _canvasChanges++;
+            SetDirty(region);
+        };
+        _canvas.SelectionChanged += () => { UpdateSelectionButtons(); UpdateStatus(); };
+        _canvas.CompositeRegionUpdated += RefreshLivePreviewPixels;
+        _previewTimer.Tick += (_, _) => AdvancePreviewPlayback(_previewPlayClock.ElapsedMilliseconds);
+        _canvas.EditCommitted += before =>
+        {
+            if (_canvas.LastStrokeChanged)
+            {
+                Session.History.Commit(ActiveLayer, before);
+                UpdateUndoButtons();
+            }
+            if (_saveAfterInteraction) _ = AutosaveAsync();
         };
 
         var left = BuildLeftPanel();
@@ -187,8 +208,8 @@ public sealed partial class MainForm : Form
         _rightSidebar = right;
 
         // 控件采用固定坐标布局，给文字和系统控件保留足够空间。
-        ExpandSidebar(left, 1.5f);
-        ExpandSidebar(right, 1.5f);
+        _fitLeft = PrepareSidebar(left);
+        _fitRight = PrepareSidebar(right);
         StyleSidebar(left);
         StyleSidebar(right);
         left.SyncContentLayout();
@@ -209,6 +230,27 @@ public sealed partial class MainForm : Form
         Controls.Add(_statusBar = BuildStatusBar());
         Controls.Add(_commandBar = BuildCommandBar());
 
+        RegisterLocalizer(FitEditor);
+        bool reflowPending = false;
+        void QueueReflow()
+        {
+            if (reflowPending || !IsHandleCreated || Disposing || IsDisposed) return;
+            reflowPending = true;
+            BeginInvoke(() =>
+            {
+                reflowPending = false;
+                if (IsDisposed || WindowState == FormWindowState.Minimized) return;
+                // Reconcile scroll ranges once docking, wrapping and canvas zoom have settled.
+                PerformLayout();
+                _bottomDock.PerformLayout();
+                _animationBar.PerformLayout();
+                _timeline?.Parent?.PerformLayout();
+                _canvasPanel.PerformLayout();
+            });
+        }
+        SizeChanged += (_, _) => QueueReflow();
+        _frameCommands.SizeChanged += (_, _) => QueueReflow();
+        _commandBar.SizeChanged += (_, _) => QueueReflow();
         AllowDrop = true;
         _canvasPanel.AllowDrop = true;
         _canvas.AllowDrop = true;
@@ -220,15 +262,46 @@ public sealed partial class MainForm : Form
         _canvas.DragDrop += OnFileDragDrop;
     }
 
+    // 坐标会在每次移动时读写多次。缓存读取，仍由 Label 同步更新窗口文本和首选尺寸。
+    private sealed class StatusHintLabel : Label
+    {
+        private int _coordinateWidth;
+
+        public void ShowCoordinates(string text)
+        {
+            if (Text == text) return;
+            // 跨过十进制位数边界时只扩宽，避免来回挤压左侧文字。
+            // 限定在本次同步布局内，离开画布、切换语言和 DPI 时仍按实际文字测量。
+            var bar = Parent!;
+            var oldSize = Size;
+            _coordinateWidth = oldSize.Width;
+            bar.SuspendLayout();
+            try { Text = text; }
+            finally
+            {
+                _coordinateWidth = 0;
+                bar.ResumeLayout(Size != oldSize);
+            }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            var size = base.GetPreferredSize(proposedSize);
+            return new Size(Math.Max(size.Width, _coordinateWidth), size.Height);
+        }
+
+        public StatusHintLabel() => SetStyle(ControlStyles.CacheText, true);
+    }
+
     private Control BuildStatusBar()
     {
-        var bar = new Panel { Dock = DockStyle.Bottom, Height = 30, BackColor = PixelTheme.ChromeBg, Padding = new Padding(12, 1, 12, 0) };
+        var bar = new PixelPaintPanel { Dock = DockStyle.Bottom, Height = 30, BackColor = PixelTheme.ChromeBg, Padding = new Padding(12, 1, 12, 0) };
         bar.Paint += (_, e) =>
         {
             using var top = new Pen(PixelTheme.ChromeDivider);
             e.Graphics.DrawLine(top, 0, 0, bar.Width, 0);
         };
-        _statusHint = new Label
+        _statusHint = new StatusHintLabel
         {
             Dock = DockStyle.Right, AutoSize = true, Padding = new Padding(10, 0, 10, 0),
             TextAlign = ContentAlignment.MiddleRight, ForeColor = PixelTheme.TextSecondary
@@ -253,8 +326,11 @@ public sealed partial class MainForm : Form
             _statusHint.Text = _alphaNoticeTimer.Enabled ? UiText.ImageAlphaNotice : UiText.StatusHintDefault;
             _updateLink.Text = _updateCheckRunning ? UiText.CheckingUpdates : UiText.CheckUpdates;
         });
-        bar.Controls.Add(_statusText);
-        bar.Controls.Add(_statusHint);
+        // 坐标位数变化只调整状态文字区域，避免连带重排、重画右侧两个链接。
+        var status = new Panel { Dock = DockStyle.Fill, BackColor = bar.BackColor };
+        status.Controls.Add(_statusText);
+        status.Controls.Add(_statusHint);
+        bar.Controls.Add(status);
         bar.Controls.Add(_updateLink);
         bar.Controls.Add(languageLink);
         _alphaNoticeTimer.Tick += (_, _) =>
@@ -289,7 +365,10 @@ public sealed partial class MainForm : Form
     /// </summary>
     private (Panel DockContainer, PixelEdgeToggle Toggle, Action<bool> SetPanelVisible) WrapWithInsetToggle(Control content, PixelToggleEdge edge)
     {
-        int contentExtent = edge == PixelToggleEdge.Bottom ? content.Height : content.Width;
+        int contentExtent = content.Width;
+        int ExpandedExtent() => edge == PixelToggleEdge.Bottom
+            ? _frameCommands.Height + _timeline!.Height + SystemInformation.HorizontalScrollBarHeight + 4
+            : (int)Math.Round(contentExtent * SidebarScale);
         var toggle = new PixelEdgeToggle(edge) { PanelVisible = true };
         int toggleExtent = edge == PixelToggleEdge.Bottom ? toggle.Height : toggle.Width;
 
@@ -303,8 +382,8 @@ public sealed partial class MainForm : Form
             },
             BackColor = PixelTheme.SidebarBg,
         };
-        if (edge == PixelToggleEdge.Bottom) dock.Height = contentExtent + toggleExtent;
-        else dock.Width = contentExtent + toggleExtent;
+        if (edge == PixelToggleEdge.Bottom) dock.Height = ExpandedExtent() + toggleExtent;
+        else dock.Width = ExpandedExtent() + toggleExtent;
 
         content.Dock = DockStyle.Fill;
         dock.Controls.Add(content);
@@ -313,8 +392,8 @@ public sealed partial class MainForm : Form
         void SyncState(bool shown)
         {
             toggle.PanelVisible = shown;
-            if (edge == PixelToggleEdge.Bottom) dock.Height = shown ? contentExtent + toggleExtent : toggleExtent;
-            else dock.Width = shown ? contentExtent + toggleExtent : toggleExtent;
+            if (edge == PixelToggleEdge.Bottom) dock.Height = shown ? ExpandedExtent() + toggleExtent : toggleExtent;
+            else dock.Width = shown ? ExpandedExtent() + toggleExtent : toggleExtent;
             string label = edge switch
             {
                 PixelToggleEdge.Left => UiText.SidebarToggleText(true, shown),
@@ -331,6 +410,8 @@ public sealed partial class MainForm : Form
             SyncState(shown);
         }
 
+        if (edge == PixelToggleEdge.Bottom)
+            _frameCommands.SizeChanged += (_, _) => SyncState(toggle.PanelVisible);
         toggle.Click += (_, _) => SetPanelVisible(!toggle.PanelVisible);
         content.VisibleChanged += (_, _) =>
         {
@@ -342,10 +423,10 @@ public sealed partial class MainForm : Form
 
     private Control BuildCommandBar()
     {
-        var bar = new FlowLayoutPanel
+        var bar = new PixelPaintFlowPanel
         {
             Dock = DockStyle.Top, Height = 50, BackColor = PixelTheme.ChromeBg,
-            Padding = new Padding(12, 8, 8, 6), WrapContents = false,
+            Padding = new Padding(12, 5, 8, 3), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
         };
         bar.Paint += (_, e) =>
@@ -395,6 +476,7 @@ public sealed partial class MainForm : Form
             BackColor = PixelTheme.CardBg,
             ForeColor = PixelTheme.TextPrimary,
             ShowImageMargin = false,
+            ShowItemToolTips = true,
         };
         _recentButton = new PixelButton
         {
@@ -410,6 +492,7 @@ public sealed partial class MainForm : Form
             _recentButton.AccessibleName = UiText.CmdRecentAccessible;
             _toolTip.SetToolTip(_recentButton, UiText.CmdRecentTip);
         });
+        AddCommand(() => UiText.IsEnglish ? "Actors" : "角色", () => UiText.IsEnglish ? "Actor studio" : "角色动画工作台", () => new ActorStudio().Show(this), 66);
         AddCommand(() => UiText.CmdSave, () => UiText.CmdSaveTip, SaveProject);
         AddCommand(() => UiText.CmdSaveAs, () => UiText.CmdSaveAsTip, SaveProjectAs, 84);
         _undoButton = AddCommand(() => UiText.CmdUndo, () => UiText.CmdUndoTip, DoUndo);
@@ -444,9 +527,24 @@ public sealed partial class MainForm : Form
             placement.Items.AddRange(new object[] { UiText.CanvasPositionTopLeft, UiText.CanvasPositionCenter });
             placement.SelectedIndex = selected;
         });
-        bar.Controls.Add(placementLabel);
-        bar.Controls.Add(placement);
+        bar.Controls.Add(FieldPair(placementLabel, placement));
         return bar;
+    }
+
+    private static FlowLayoutPanel FieldPair(Label caption, Control input)
+    {
+        var pair = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false, Margin = Padding.Empty
+        };
+        caption.Anchor = AnchorStyles.Left;
+        input.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        pair.Controls.AddRange([caption, input]);
+        void Fit() => pair.MinimumSize = new Size(0, input.Height + input.Margin.Vertical);
+        input.SizeChanged += (_, _) => Fit();
+        Fit();
+        return pair;
     }
 
     private void UpdateCanvasPlacement()
@@ -509,18 +607,69 @@ public sealed partial class MainForm : Form
         foreach (Control child in control.Controls) StyleSidebar(child);
     }
 
-    private static void ExpandSidebar(Control control, float factor)
+    private Action _fitLeft = null!, _fitRight = null!;
+    private FlowLayoutPanel _frameCommands = null!;
+    private double SidebarScale => Math.Max(1.2, DeviceDpi / 96d);
+
+    private static Size EditorMinimum(int dpi, Size area) => new(
+        Math.Min(area.Width, Math.Max(840, (int)Math.Round(960 * dpi / 144d))),
+        Math.Min(area.Height, Math.Max(560, (int)Math.Round(620 * dpi / 144d))));
+
+    private Action PrepareSidebar(PixelSidebarViewport sidebar)
     {
-        static int Scale(int value, float factor) => (int)Math.Round(value * factor);
-        control.Bounds = new Rectangle(Scale(control.Left, factor), Scale(control.Top, factor),
-            Scale(control.Width, factor), Scale(control.Height, factor));
-        var margin = control.Margin;
-        control.Margin = new Padding(Scale(margin.Left, factor), Scale(margin.Top, factor),
-            Scale(margin.Right, factor), Scale(margin.Bottom, factor));
-        var padding = control.Padding;
-        control.Padding = new Padding(Scale(padding.Left, factor), Scale(padding.Top, factor),
-            Scale(padding.Right, factor), Scale(padding.Bottom, factor));
-        foreach (Control child in control.Controls) ExpandSidebar(child, factor);
+        // Record design coordinates once. Native controls own their internal children.
+        var groups = sidebar.Content.Controls.OfType<PixelGroupBox>().ToArray();
+        var items = groups.SelectMany(g => g.Controls.Cast<Control>().Append(g))
+            .Select(c => (Control: c, Bounds: c.Bounds)).ToArray();
+        return () =>
+        {
+            int ScalePx(int n) => (int)Math.Round(n * SidebarScale);
+            var flow = sidebar.Content;
+            flow.SuspendLayout();
+            flow.Padding = new Padding(ScalePx(7), ScalePx(8), ScalePx(7), ScalePx(8));
+            foreach (var (control, rect) in items)
+            {
+                if (control is PixelGroupBox) control.Margin = new Padding(0, 0, 0, ScalePx(8));
+                if (control is PixelComboBox combo) combo.ItemHeight = Font.Height + 2;
+                if (control is PixelListBox list) list.ItemHeight = Font.Height + 4;
+                control.Bounds = new Rectangle(ScalePx(rect.X), ScalePx(rect.Y), ScalePx(rect.Width), ScalePx(rect.Height));
+            }
+            flow.ResumeLayout(true);
+            sidebar.SyncContentLayout();
+        };
+    }
+
+    private void FitEditor()
+    {
+        SuspendLayout();
+        _fitLeft();
+        _fitRight();
+        _statusBar.Height = Math.Max(28, Font.Height + 7);
+        _timeline!.Height = 70 + Font.Height;
+        _placementCombo.ItemHeight = Font.Height + 2;
+        _placementCombo.Width = Math.Max(112, LogicalToDeviceUnits(80));
+        _fpsControl!.Width = Math.Max(58, LogicalToDeviceUnits(46));
+        foreach (var bar in new[] { _commandBar, _frameCommands })
+        {
+            bar.SuspendLayout();
+            int height = Math.Max(30, Font.Height + 10);
+            foreach (Control c in bar.Controls)
+            {
+                if (c is PixelButton button)
+                {
+                    int width = TextRenderer.MeasureText(button.Text, button.Font).Width;
+                    if (button == _playButton)
+                        width = Math.Max(width, TextRenderer.MeasureText(UiText.FrameStop, button.Font).Width);
+                    button.Size = new Size(Math.Max(button == _recentButton ? 24 : 38, width + 12), height);
+                }
+                else if (c is Label or CheckBox) c.MinimumSize = new Size(0, height);
+            }
+            bar.ResumeLayout(true);
+        }
+        _setLeftVisible(((PixelEdgeToggle)_leftHandle).PanelVisible);
+        _setRightVisible(((PixelEdgeToggle)_rightHandle).PanelVisible);
+        _setBottomVisible(((PixelEdgeToggle)_bottomHandle).PanelVisible);
+        ResumeLayout(true);
     }
 
     private Size CanvasAvailable() => new(
@@ -597,7 +746,7 @@ public sealed partial class MainForm : Form
         flow.Controls.Add(toolGroup);
 
         var gradientGroup = new PixelGroupBox { AccentColor = PixelTheme.VioletAccent, Width = 164, Height = 92, Margin = new Padding(0, 0, 0, 8) };
-        _gradientPreview = new Panel { Left = 10, Top = 22, Width = 142, Height = 18, BorderStyle = BorderStyle.FixedSingle };
+        _gradientPreview = new PixelPaintPanel { Left = 10, Top = 22, Width = 142, Height = 18, BorderStyle = BorderStyle.FixedSingle };
         _gradientPreview.Paint += (_, e) =>
         {
             var rect = _gradientPreview.ClientRectangle;
@@ -814,7 +963,7 @@ public sealed partial class MainForm : Form
 
         // 实时预览（1:1 / 适应 + 独立循环播放）
         var previewGroup = new PixelGroupBox { AccentColor = PixelTheme.AccentBright, Width = 192, Height = 166, Margin = new Padding(0, 0, 0, 8) };
-        _previewControl = new CanvasPreviewControl { Left = 8, Top = 22, Width = 176, Height = 104 };
+        _previewControl = new CanvasPreviewControl { Left = 8, Top = 23, Width = 176, Height = 103 };
         _previewControl.SetLiveSource(() => _canvas.NativeBitmap);
         var popOut = MakeButton("", 115, 2, 72);
         popOut.Height = 20;
@@ -843,7 +992,7 @@ public sealed partial class MainForm : Form
         };
         var customButton = MakeButton("", 8, 120, 118);
         customButton.Click += (_, _) => AddCustomColor();
-        _colorPreview = new Panel { Left = 134, Top = 120, Size = new Size(50, 26), BorderStyle = BorderStyle.FixedSingle };
+        _colorPreview = new PixelPaintPanel { Left = 134, Top = 120, Size = new Size(50, 26), BorderStyle = BorderStyle.FixedSingle };
         _colorPreview.Paint += (_, e) =>
         {
             using var outer = new Pen(PixelTheme.ControlBorder);
@@ -1299,6 +1448,7 @@ public sealed partial class MainForm : Form
             AcceptButton = ok;
             CancelButton = cancel;
             PixelTheme.ApplyThemeTree(this);
+            DialogLayout.Fixed(this);
         }
 
         private void OnOk(object? sender, EventArgs e)
@@ -1386,7 +1536,7 @@ public sealed partial class MainForm : Form
         _swatches.Clear();
         foreach (string hex in _palette)
         {
-            var swatch = new Button
+            var swatch = new PaletteSwatch
             {
                 Size = new Size(24, 24),
                 FlatStyle = FlatStyle.Flat,
@@ -1597,7 +1747,7 @@ public sealed partial class MainForm : Form
         private readonly NumericUpDown _widthInput;
         private readonly NumericUpDown _heightInput;
         private readonly Label _previewLabel;
-        private readonly ToolTip _anchorTips = new();
+        private readonly ToolTip _anchorTips = PopupLayout.CreateTip();
         private readonly (CanvasAnchor Anchor, PixelButton Button)[] _anchorButtons;
         private CanvasAnchor _selectedAnchor = CanvasAnchor.Center;
         private bool _updating;
@@ -1733,6 +1883,7 @@ public sealed partial class MainForm : Form
             AcceptButton = ok;
             CancelButton = cancel;
             PixelTheme.ApplyThemeTree(this);
+            DialogLayout.Fixed(this);
             SelectAnchor(CanvasAnchor.Center);
         }
 
@@ -1880,6 +2031,7 @@ public sealed partial class MainForm : Form
             AcceptButton = ok;
             CancelButton = cancel;
             PixelTheme.ApplyThemeTree(this);
+            DialogLayout.Fixed(this);
         }
 
         private void OnWidthChanged()
@@ -2179,7 +2331,7 @@ public sealed partial class MainForm : Form
         using var dialog = new Form
         {
             Text = UiText.ShortcutsTitle, StartPosition = FormStartPosition.CenterParent,
-            ClientSize = new Size(1020, 810), MinimumSize = new Size(820, 600),
+            ClientSize = new Size(1020, 810),
             BackColor = PixelTheme.ChromeBg, ForeColor = PixelTheme.TextPrimary,
             Font = UiText.CreateUiFont(9F), ShowInTaskbar = false,
             MaximizeBox = false, MinimizeBox = false,
@@ -2205,60 +2357,74 @@ public sealed partial class MainForm : Form
         dialog.CancelButton = close;
         dialog.AcceptButton = close;
 
-        var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(18, 0, 18, 0), BackColor = PixelTheme.ChromeBg };
-        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        FlowLayoutPanel MakeColumn()
+        var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = PixelTheme.ChromeBg };
+        PixelTheme.ApplyDarkScrollbars(viewport);
+        var sections = new List<PixelGroupBox>();
+        void AddSection(string heading, Color accent, (string Keys, string Action)[] shortcuts)
         {
-            var col = new FlowLayoutPanel
+            var group = new PixelGroupBox { Text = heading, AccentColor = accent };
+            foreach (var (keys, action) in shortcuts)
             {
-                Dock = DockStyle.Fill, AutoScroll = true, FlowDirection = FlowDirection.TopDown,
-                WrapContents = false, Padding = new Padding(4, 0, 8, 8), BackColor = PixelTheme.ChromeBg
-            };
-            PixelTheme.ApplyDarkScrollbars(col);
-            return col;
-        }
-        var left = MakeColumn();
-        var right = MakeColumn();
-        columns.Controls.Add(left, 0, 0);
-        columns.Controls.Add(right, 1, 0);
-
-        void AddSection(FlowLayoutPanel column, string heading, Color accent, (string Keys, string Action)[] shortcuts)
-        {
-            var group = new PixelGroupBox
-            {
-                Text = heading, AccentColor = accent, Width = 446, Height = 38 + shortcuts.Length * 34,
-                Margin = new Padding(0, 0, 0, 12)
-            };
-            for (int i = 0; i < shortcuts.Length; i++)
-            {
-                int y = 30 + i * 34;
-                var keys = new Label
-                {
-                    Text = shortcuts[i].Keys, Left = 14, Top = y, Width = 205, Height = 28,
-                    TextAlign = ContentAlignment.MiddleLeft, ForeColor = PixelTheme.AccentBright, BackColor = Color.Transparent
-                };
-                var action = new Label
-                {
-                    Text = shortcuts[i].Action, Left = 222, Top = y, Width = 212, Height = 28,
-                    TextAlign = ContentAlignment.MiddleLeft, ForeColor = PixelTheme.TextPrimary, BackColor = Color.Transparent
-                };
-                group.Controls.Add(keys);
-                group.Controls.Add(action);
+                group.Controls.Add(new Label { Text = keys, ForeColor = PixelTheme.AccentBright });
+                group.Controls.Add(new Label { Text = action, ForeColor = PixelTheme.TextPrimary });
             }
-            column.Controls.Add(group);
+            sections.Add(group);
+            viewport.Controls.Add(group);
         }
 
-        AddSection(left, UiText.ShortcutsSectionMode, PixelTheme.Accent, UiText.ShortcutsModeItems());
-        AddSection(left, UiText.ShortcutsSectionTools, PixelTheme.GoldAccent, UiText.ShortcutsToolItems());
+        AddSection(UiText.ShortcutsSectionMode, PixelTheme.Accent, UiText.ShortcutsModeItems());
+        AddSection(UiText.ShortcutsSectionTools, PixelTheme.GoldAccent, UiText.ShortcutsToolItems());
+        AddSection(UiText.ShortcutsSectionEdit, PixelTheme.CoralAccent, UiText.ShortcutsEditItems());
+        AddSection(UiText.ShortcutsSectionLayers, PixelTheme.MintAccent, UiText.ShortcutsLayerItems());
+        AddSection(UiText.ShortcutsSectionFiles, PixelTheme.VioletAccent, UiText.ShortcutsFileItems());
 
-        AddSection(right, UiText.ShortcutsSectionEdit, PixelTheme.CoralAccent, UiText.ShortcutsEditItems());
-        AddSection(right, UiText.ShortcutsSectionLayers, PixelTheme.MintAccent, UiText.ShortcutsLayerItems());
-        AddSection(right, UiText.ShortcutsSectionFiles, PixelTheme.VioletAccent, UiText.ShortcutsFileItems());
-
-        dialog.Controls.Add(columns);
+        void Arrange()
+        {
+            int gap = dialog.LogicalToDeviceUnits(10);
+            int available = viewport.Width - SystemInformation.VerticalScrollBarWidth - 2 * gap;
+            if (available < 100) return;
+            int columns = available >= dialog.LogicalToDeviceUnits(600) ? 2 : 1;
+            int width = (available - (columns - 1) * gap) / columns;
+            int rowWidth = width - 3 * gap;
+            int keyWidth = rowWidth * 45 / 100;
+            int[] bottoms = [0, 0];
+            int Measure(Control c, int w) => TextRenderer.MeasureText(c.Text, c.Font,
+                new Size(w, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            var offset = viewport.AutoScrollPosition;
+            viewport.SuspendLayout();
+            foreach (var group in sections)
+            {
+                int column = columns == 2 && bottoms[1] < bottoms[0] ? 1 : 0;
+                int y = group.Font.Height + gap;
+                group.SuspendLayout();
+                for (int i = 0; i < group.Controls.Count; i += 2)
+                {
+                    var keys = group.Controls[i];
+                    var action = group.Controls[i + 1];
+                    int h = Math.Max(keys.Font.Height, Math.Max(Measure(keys, keyWidth), Measure(action, rowWidth - keyWidth))) + 2;
+                    keys.SetBounds(gap, y, keyWidth, h);
+                    action.SetBounds(2 * gap + keyWidth, y, rowWidth - keyWidth, h);
+                    y += h + gap / 2;
+                }
+                group.SetBounds(gap + column * (width + gap), bottoms[column] + offset.Y, width, y + gap / 2);
+                bottoms[column] += group.Height + gap;
+                group.ResumeLayout();
+            }
+            viewport.ResumeLayout(true);
+        }
+        dialog.Controls.Add(viewport);
         dialog.Controls.Add(footer);
         dialog.Controls.Add(header);
+        viewport.SizeChanged += (_, _) => Arrange();
+        DialogLayout.Resizable(dialog, new Size(640, 480), () =>
+        {
+            title.Height = title.Font.Height + 6;
+            subtitle.Height = subtitle.Font.Height * 2;
+            header.Height = header.Padding.Vertical + title.Height + subtitle.Height;
+            footer.Height = footer.Padding.Vertical + close.Font.Height + 12;
+            close.Width = TextRenderer.MeasureText(close.Text, close.Font).Width + 24;
+            Arrange();
+        });
         dialog.ShowDialog(this);
         if (_immersive) _canvas.Focus();
     }
